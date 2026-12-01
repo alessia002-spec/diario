@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1014" media="(prefers-color-scheme: dark)">
+  <title>Diario di Massimo</title>
+
+  <!-- Installazione come app (iPhone: Condividi → Aggiungi alla schermata Home) -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Diario">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="format-detection" content="telephone=no">
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Ciao Massimo 👋</h1>
+    <p class="subtitle" id="subtitle"></p>
+  </header>
+
+  <main>
+    <!-- CALENDARIO -->
+    <section id="view-calendario" class="view active">
+      <div id="avvisi" class="avvisi"></div>
+      <div class="month-nav">
+        <button id="prev-month" class="icon-btn" aria-label="Mese precedente">‹</button>
+        <div class="month-title">
+          <h2 id="month-label"></h2>
+          <button id="today-btn" class="link-btn">Torna a oggi</button>
+        </div>
+        <button id="next-month" class="icon-btn" aria-label="Mese successivo">›</button>
+      </div>
+
+      <div class="weekdays">
+        <span>Lun</span><span>Mar</span><span>Mer</span><span>Gio</span><span>Ven</span><span>Sab</span><span>Dom</span>
+      </div>
+      <div id="calendar" class="calendar"></div>
+
+      <h3 class="section-title">Riepilogo del mese</h3>
+      <div id="month-summary" class="summary-grid"></div>
+    </section>
+
+    <!-- STATISTICHE -->
+    <section id="view-statistiche" class="view">
+      <div class="month-nav">
+        <button id="prev-year" class="icon-btn" aria-label="Anno precedente">‹</button>
+        <div class="month-title"><h2 id="year-label"></h2></div>
+        <button id="next-year" class="icon-btn" aria-label="Anno successivo">›</button>
+      </div>
+
+      <div class="segmented" id="sport-filter">
+        <button data-sport="tutti" class="active"><i>📋</i>Tutti</button>
+        <button data-sport="bici"><i>🚴</i>Bici</button>
+        <button data-sport="scialpinismo"><i>🏔️</i>Sci Alp.</button>
+        <button data-sport="fondo"><i>🎿</i>Fondo</button>
+        <button data-sport="corsa"><i>🏃</i>Corsa</button>
+      </div>
+
+      <div id="year-summary" class="summary-grid"></div>
+
+      <div class="section-head">
+        <h3 class="section-title">Mese per mese</h3>
+        <div class="segmented small" id="metric-switch">
+          <button data-metric="ore" class="active">Ore</button>
+          <button data-metric="km">Km</button>
+          <button data-metric="disl">D+</button>
+        </div>
+      </div>
+      <div id="year-chart" class="chart"></div>
+
+      <h3 class="section-title">Record dell'anno</h3>
+      <div id="records" class="records"></div>
+    </section>
+
+    <!-- DATI -->
+    <section id="view-dati" class="view">
+      <h2 class="page-title">I tuoi dati</h2>
+      <p class="muted" id="data-info"></p>
+
+      <div class="card garmin">
+        <h3>⌚ Allenamenti dal Garmin</h3>
+        <p class="muted">L'app Garmin Connect sull'iPhone non permette di esportare le attività. Puoi ricopiarle qui a mano, anche tante insieme, oppure scaricarle tutte dal computer.</p>
+
+        <div class="opzione">
+          <h4>📝 Inserisci a mano</h4>
+          <p class="muted">Apri Garmin Connect, guarda la lista delle attività e ricopia km, dislivello e tempo: una riga per allenamento. Quelle già presenti nel diario vengono saltate.</p>
+          <button id="open-bulk" class="btn primary">Inserisci più allenamenti</button>
+        </div>
+
+        <details class="opzione">
+          <summary><h4>💻 Dal computer, tutte in un colpo</h4></summary>
+          <ol class="steps">
+            <li>Dal computer (non dall'app) apri <strong>connect.garmin.com</strong> ed entra col tuo account.</li>
+            <li>Vai su <strong>Attività → Tutte le attività</strong>.</li>
+            <li>Scorri la lista fino al punto da cui vuoi importare (Garmin esporta solo le attività caricate a schermo).</li>
+            <li>Clicca <strong>Esporta CSV</strong> in alto a destra.</li>
+            <li>Qui sotto, scegli il file appena scaricato.</li>
+          </ol>
+          <p class="muted">Bici, corsa, sci alpinismo e sci di fondo vengono riconosciuti da soli; le altre attività vengono ignorate.</p>
+          <label class="btn">
+            Scegli file CSV di Garmin
+            <input type="file" id="import-garmin" accept=".csv,text/csv" hidden>
+          </label>
+        </details>
+      </div>
+
+      <div class="card">
+        <h3>Backup</h3>
+        <p class="muted">I dati sono salvati solo in questo browser. Fai un backup ogni tanto, così non perdi nulla.</p>
+        <div class="btn-row">
+          <button id="export-json" class="btn primary">Scarica backup</button>
+          <label class="btn">
+            Ripristina backup
+            <input type="file" id="import-json" accept="application/json,.json" hidden>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Excel</h3>
+        <p class="muted">Esporta tutti gli allenamenti in un file apribile con Excel o Numbers.</p>
+        <button id="export-csv" class="btn">Esporta CSV</button>
+      </div>
+
+      <div class="card">
+        <h3>Prova l'app</h3>
+        <p class="muted">Carica un anno di allenamenti inventati per vedere come funziona. Potrai rimuoverli con un tocco.</p>
+        <div class="btn-row">
+          <button id="load-sample" class="btn">Carica dati di esempio</button>
+          <button id="remove-sample" class="btn">Rimuovi dati di esempio</button>
+        </div>
+      </div>
+
+      <div class="card danger-zone">
+        <h3>Zona pericolosa</h3>
+        <button id="delete-all" class="btn danger">Cancella tutti gli allenamenti</button>
+      </div>
+    </section>
+    <footer class="dedica">
+      <span class="cuore" aria-hidden="true">❤️</span> Ti Voglio Bene Papà
+    </footer>
+  </main>
+
+  <button id="fab" class="fab" aria-label="Nuovo allenamento">+</button>
+
+  <nav class="tabbar">
+    <button data-view="calendario" class="active"><span>📅</span>Calendario</button>
+    <button data-view="statistiche"><span>📊</span>Statistiche</button>
+    <button data-view="dati"><span>💾</span>Dati</button>
+  </nav>
+
+  <!-- Dettaglio giorno -->
+  <dialog id="day-dialog">
+    <div class="dialog-head">
+      <h2 id="day-title"></h2>
+      <button class="icon-btn close" data-close aria-label="Chiudi">×</button>
+    </div>
+    <div id="day-list" class="day-list"></div>
+    <button id="day-add" class="btn primary full">+ Aggiungi allenamento</button>
+  </dialog>
+
+  <!-- Inserimento di più allenamenti insieme -->
+  <dialog id="bulk-dialog" class="wide">
+    <div class="dialog-head">
+      <h2>Inserisci più allenamenti</h2>
+      <button class="icon-btn close" data-close aria-label="Chiudi">×</button>
+    </div>
+    <p class="muted bulk-help">Una riga per allenamento. Ogni nuova riga parte dal giorno prima, comodo se copi dalla lista Garmin (dalla più recente). Le righe vuote vengono ignorate.</p>
+    <div id="bulk-rows" class="bulk-rows"></div>
+    <button id="bulk-add-row" class="btn full">+ Aggiungi riga</button>
+    <p id="bulk-error" class="form-error" hidden></p>
+    <div class="btn-row end">
+      <span id="bulk-count" class="muted bulk-count"></span>
+      <span class="spacer"></span>
+      <button class="btn" data-close>Annulla</button>
+      <button id="bulk-save" class="btn primary">Salva tutti</button>
+    </div>
+  </dialog>
+
+  <!-- Form allenamento -->
+  <dialog id="form-dialog">
+    <form id="workout-form" method="dialog" novalidate>
+      <div class="dialog-head">
+        <h2 id="form-title">Nuovo allenamento</h2>
+        <button type="button" class="icon-btn close" data-close aria-label="Chiudi">×</button>
+      </div>
+
+      <div class="sport-picker" id="sport-picker">
+        <label><input type="radio" name="sport" value="bici"><span>🚴<br>Bici</span></label>
+        <label><input type="radio" name="sport" value="scialpinismo"><span>🏔️<br>Sci Alpinismo</span></label>
+        <label><input type="radio" name="sport" value="fondo"><span>🎿<br>Sci di fondo</span></label>
+        <label><input type="radio" name="sport" value="corsa"><span>🏃<br>Corsa</span></label>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Data</span>
+          <input type="date" id="f-date" name="date" required>
+        </label>
+        <label class="field">
+          <span>Tipo</span>
+          <select id="f-tipo" name="tipo"></select>
+        </label>
+
+        <label class="field">
+          <span>Distanza</span>
+          <span class="unit">
+            <input type="text" id="f-km" name="km" inputmode="decimal" autocomplete="off" pattern="[0-9]*[.,]?[0-9]*" placeholder="0">
+            <em>km</em>
+          </span>
+        </label>
+        <label class="field">
+          <span>Dislivello</span>
+          <span class="unit">
+            <input type="text" id="f-disl" name="dislivello" inputmode="numeric" autocomplete="off" placeholder="0">
+            <em>m D+</em>
+          </span>
+        </label>
+
+        <div class="field span-2">
+          <span>Durata</span>
+          <div class="duration">
+            <label class="unit">
+              <input type="text" id="f-ore" name="ore" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="Ore">
+              <em>ore</em>
+            </label>
+            <label class="unit">
+              <input type="text" id="f-min" name="minuti" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="Minuti">
+              <em>min</em>
+            </label>
+          </div>
+        </div>
+
+        <label class="field span-2">
+          <span>Note <small>(percorso, sensazioni, meteo…)</small></span>
+          <textarea id="f-note" name="note" rows="2" placeholder="Es. giro del lago con Paolo, gambe buone"></textarea>
+        </label>
+      </div>
+
+      <p id="form-error" class="form-error" hidden></p>
+
+      <div class="btn-row end">
+        <button type="button" id="delete-workout" class="btn danger" hidden>Elimina</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Annulla</button>
+        <button type="submit" class="btn primary">Salva</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Conferme e messaggi -->
+  <dialog id="confirm-dialog" class="confirm">
+    <p id="confirm-text"></p>
+    <div class="btn-row end">
+      <span class="spacer"></span>
+      <button type="button" id="confirm-no" class="btn">Annulla</button>
+      <button type="button" id="confirm-yes" class="btn primary">OK</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

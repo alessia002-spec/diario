@@ -1,0 +1,1179 @@
+'use strict';
+
+/* =========================================================
+   Diario allenamenti di Massimo — bici, sci alpinismo, sci di fondo, corsa
+   Dati salvati in localStorage (solo su questo dispositivo).
+   ========================================================= */
+
+const STORAGE_KEY = 'diario-massimo:allenamenti';
+const LAST_SPORT_KEY = 'diario-massimo:ultimo-sport';
+const ULTIMO_BACKUP_KEY = 'diario-massimo:ultimo-backup';
+const AVVISO_HOME_KEY = 'diario-massimo:avviso-home-chiuso';
+
+const SPORTS = {
+  bici:         { nome: 'Bici',         breve: 'Bici',   icona: '🚴', tipi: ['Strada', 'Gravel', 'MTB', 'Rulli'] },
+  scialpinismo: { nome: 'Sci Alpinismo', breve: 'Sci Alp.', icona: '🏔️', tipi: ['Gita', 'Pista', 'Gara'] },
+  fondo:        { nome: 'Sci di fondo', breve: 'Fondo',  icona: '🎿', tipi: ['Skating', 'Classico'] },
+  corsa:        { nome: 'Corsa',        breve: 'Corsa',  icona: '🏃', tipi: ['Strada', 'Trail', 'Pista', 'Tapis roulant'] },
+};
+
+/** Converte i vecchi allenamenti "sci" (versione con un solo sport sci). */
+function migra(a) {
+  if (a && a.sport === 'sci') {
+    const fondo = /fondo/i.test(a.tipo || '');
+    return { ...a, sport: fondo ? 'fondo' : 'scialpinismo', tipo: fondo ? 'Skating' : (a.tipo === 'Scialpinismo' ? 'Gita' : a.tipo) };
+  }
+  if (a && a.sport === 'scialpinismo' && a.tipo === 'Risalita in pista') return { ...a, tipo: 'Pista' };
+  return a;
+}
+const SPORT_KEYS = Object.keys(SPORTS);
+const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
+const MESI_BREVI = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+
+/* ---------------- Utility ---------------- */
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+const pad = (n) => String(n).padStart(2, '0');
+const toKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromKey = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** Lettura/scrittura sicura: in finestre private o pagine incorporate lo storage può non funzionare. */
+const leggi = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const scrivi = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+
+/** true quando il diario gira dentro un'altra pagina (es. la versione di prova su claude.ai). */
+const IN_PROVA = (() => { try { return window.self !== window.top; } catch { return true; } })();
+
+const nuovoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+/** Numero in formato italiano: 8.266 / 12,5 (sempre col punto delle migliaia). */
+function fmtNum(n, dec = 0) {
+  const f = 10 ** dec;
+  const v = Math.round(Number(n || 0) * f) / f;
+  const [int, frac] = Math.abs(v).toFixed(dec).split('.');
+  const intFmt = int.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const fracFmt = frac ? frac.replace(/0+$/, '') : '';
+  return (v < 0 ? '-' : '') + intFmt + (fracFmt ? ',' + fracFmt : '');
+}
+const plurale = (n, uno, tanti) => `${n} ${n === 1 ? uno : tanti}`;
+function fmtDurata(min) {
+  min = Math.round(min || 0);
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? `${h}h ${pad(m)}′` : `${m}′`;
+}
+function fmtDataLunga(key) {
+  return fromKey(key).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+function fmtDataBreve(key) {
+  return fromKey(key).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+}
+
+/** Velocità / passo calcolati in base allo sport. */
+function derivato(a) {
+  if (!a.minuti) return '';
+  const ore = a.minuti / 60;
+  if (a.sport === 'corsa' && a.km) {
+    const sec = Math.round((a.minuti * 60) / a.km);
+    return `${Math.floor(sec / 60)}:${pad(sec % 60)} /km`;
+  }
+  if (a.sport === 'scialpinismo' && a.dislivello) {
+    return `${fmtNum(a.dislivello / ore)} m/h`;
+  }
+  if (a.km) return `${fmtNum(a.km / ore, 1)} km/h`;
+  return '';
+}
+
+function totali(lista) {
+  return lista.reduce((t, a) => ({
+    n: t.n + 1,
+    km: t.km + (a.km || 0),
+    disl: t.disl + (a.dislivello || 0),
+    min: t.min + (a.minuti || 0),
+  }), { n: 0, km: 0, disl: 0, min: 0 });
+}
+
+/* ---------------- Stato & storage ---------------- */
+function valido(a) {
+  return a && typeof a === 'object'
+    && /^\d{4}-\d{2}-\d{2}$/.test(a.date)
+    && SPORT_KEYS.includes(a.sport);
+}
+function normalizza(a) {
+  return {
+    id: String(a.id || nuovoId()),
+    date: a.date,
+    sport: a.sport,
+    tipo: String(a.tipo || ''),
+    km: Math.max(0, Number(a.km) || 0),
+    dislivello: Math.max(0, Math.round(Number(a.dislivello) || 0)),
+    minuti: Math.max(0, Math.round(Number(a.minuti) || 0)),
+    note: String(a.note || ''),
+    ...(a.esempio ? { esempio: true } : {}),
+  };
+}
+function carica() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(raw) ? raw.map(migra).filter(valido).map(normalizza) : [];
+  } catch {
+    return [];
+  }
+}
+function salva() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.allenamenti));
+  } catch (e) {
+    avvisa('Impossibile salvare i dati: ' + e.message);
+  }
+}
+
+const oggi = new Date();
+const state = {
+  allenamenti: carica(),
+  mese: new Date(oggi.getFullYear(), oggi.getMonth(), 1),
+  anno: oggi.getFullYear(),
+  filtroSport: 'tutti',
+  metrica: 'ore',
+  vista: 'calendario',
+  giornoAperto: null,   // data del dialog "giorno" aperto
+  inModifica: null,     // id dell'allenamento in modifica
+};
+
+function ordinati(lista) {
+  return lista.slice().sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+}
+function delMese(y, m) {
+  const pref = `${y}-${pad(m + 1)}`;
+  return state.allenamenti.filter((a) => a.date.startsWith(pref));
+}
+function dellAnno(y, finoA = null) {
+  return state.allenamenti.filter((a) => a.date.startsWith(`${y}-`) && (!finoA || a.date.slice(5) <= finoA));
+}
+
+/* ---------------- Render: calendario ---------------- */
+function renderCalendario() {
+  const y = state.mese.getFullYear();
+  const m = state.mese.getMonth();
+  $('#month-label').textContent = `${MESI[m]} ${y}`;
+
+  const perGiorno = new Map();
+  for (const a of ordinati(state.allenamenti)) {
+    if (!perGiorno.has(a.date)) perGiorno.set(a.date, []);
+    perGiorno.get(a.date).push(a);
+  }
+
+  const offset = (new Date(y, m, 1).getDay() + 6) % 7; // lunedì = 0
+  const giorni = new Date(y, m + 1, 0).getDate();
+  const celle = Math.ceil((offset + giorni) / 7) * 7;
+  const oggiKey = toKey(new Date());
+
+  let html = '';
+  for (let i = 0; i < celle; i++) {
+    const d = new Date(y, m, 1 - offset + i);
+    const key = toKey(d);
+    const lista = perGiorno.get(key) || [];
+    const cls = ['day'];
+    if (d.getMonth() !== m) cls.push('fuori');
+    if (key === oggiKey) cls.push('oggi');
+    if (i % 7 >= 5) cls.push('weekend');
+
+    const chips = lista.slice(0, 3).map((a) => {
+      const val = a.km ? `${fmtNum(a.km)}` : fmtDurata(a.minuti);
+      return `<span class="chip ${a.sport}">${SPORTS[a.sport].icona}<b>${val}</b></span>`;
+    }).join('');
+    const extra = lista.length > 3 ? `<span class="more">+${lista.length - 3}</span>` : '';
+    const label = `${fmtDataLunga(key)}: ${lista.length ? plurale(lista.length, 'allenamento', 'allenamenti') : 'nessun allenamento'}`;
+
+    html += `<button class="${cls.join(' ')}" data-date="${key}" aria-label="${esc(label)}">
+      <span class="day-num">${d.getDate()}</span>${chips}${extra}
+    </button>`;
+  }
+  $('#calendar').innerHTML = html;
+
+  renderRiepilogo($('#month-summary'), delMese(y, m));
+}
+
+/* ---------------- Render: card riepilogo ---------------- */
+function cardHtml(titolo, cls, t, extra = '') {
+  const vuoto = t.n === 0 ? ' vuoto' : '';
+  return `<div class="stat-card ${cls}${vuoto}">
+    <h4>${titolo} <small>${plurale(t.n, 'uscita', 'uscite')}</small></h4>
+    <dl>
+      <dt>Km</dt><dd>${fmtNum(t.km)}</dd>
+      <dt>D+</dt><dd>${fmtNum(t.disl)} m</dd>
+      <dt>Tempo</dt><dd>${fmtDurata(t.min)}</dd>
+    </dl>${extra}
+  </div>`;
+}
+
+function renderRiepilogo(el, lista, confronto = null, sports = SPORT_KEYS) {
+  let html = sports.map((s) => {
+    const S = SPORTS[s];
+    return cardHtml(`${S.icona} ${S.nome}`, s, totali(lista.filter((a) => a.sport === s)));
+  }).join('');
+
+  if (sports.length > 1) {
+    const tot = totali(lista);
+    let extra = '';
+    if (confronto) {
+      const prev = totali(confronto.lista);
+      if (prev.min > 0) {
+        const diff = Math.round(((tot.min - prev.min) / prev.min) * 100);
+        const cls = diff >= 0 ? 'su' : 'giu';
+        extra = `<div class="delta">Ore vs ${esc(confronto.etichetta)}: <span class="${cls}">${diff >= 0 ? '+' : ''}${diff}%</span></div>`;
+      }
+    }
+    html += cardHtml('Totale', 'totale', tot, extra);
+  }
+  el.innerHTML = html;
+}
+
+/* ---------------- Render: statistiche ---------------- */
+function renderStatistiche() {
+  const y = state.anno;
+  $('#year-label').textContent = String(y);
+  $$('#sport-filter button').forEach((b) => b.classList.toggle('active', b.dataset.sport === state.filtroSport));
+  $$('#metric-switch button').forEach((b) => b.classList.toggle('active', b.dataset.metric === state.metrica));
+
+  const sports = state.filtroSport === 'tutti' ? SPORT_KEYS : [state.filtroSport];
+  const lista = dellAnno(y).filter((a) => sports.includes(a.sport));
+
+  // Confronto con l'anno precedente: se è l'anno in corso, stesso periodo.
+  const annoCorrente = new Date().getFullYear();
+  const finoA = y === annoCorrente ? toKey(new Date()).slice(5) : null;
+  const confronto = {
+    lista: dellAnno(y - 1, finoA).filter((a) => sports.includes(a.sport)),
+    etichetta: finoA ? `stesso periodo ${y - 1}` : String(y - 1),
+  };
+  renderRiepilogo($('#year-summary'), lista, confronto, sports);
+  renderGrafico(lista, sports);
+  renderRecord(lista, sports);
+}
+
+function valoreMetrica(a) {
+  if (state.metrica === 'km') return a.km || 0;
+  if (state.metrica === 'disl') return a.dislivello || 0;
+  return (a.minuti || 0) / 60;
+}
+function fmtMetrica(v) {
+  if (state.metrica === 'disl') return v >= 1000 ? `${fmtNum(v / 1000, 1)}k` : fmtNum(v);
+  if (state.metrica === 'ore') return v >= 10 ? fmtNum(v) : fmtNum(v, 1);
+  return fmtNum(v);
+}
+
+function renderGrafico(lista, sports) {
+  const dati = MESI_BREVI.map(() => Object.fromEntries(sports.map((s) => [s, 0])));
+  for (const a of lista) {
+    const mi = Number(a.date.slice(5, 7)) - 1;
+    dati[mi][a.sport] += valoreMetrica(a);
+  }
+  const tot = dati.map((o) => Object.values(o).reduce((x, v) => x + v, 0));
+  const max = Math.max(...tot) || 1;
+  const now = new Date();
+  const meseCorrente = state.anno === now.getFullYear() ? now.getMonth() : -1;
+  const unita = { ore: 'ore', km: 'km', disl: 'm di dislivello' }[state.metrica];
+
+  $('#year-chart').innerHTML = dati.map((o, i) => {
+    const segs = sports.map((s) => (o[s] > 0 ? `<div class="seg ${s}" style="height:${(o[s] / max) * 100}%"></div>` : '')).join('');
+    const title = `${MESI[i]}: ${fmtMetrica(tot[i])} ${unita}`;
+    return `<div class="bar-col${i === meseCorrente ? ' corrente' : ''}" title="${esc(title)}" data-month="${i}">
+      <span class="bar-val">${tot[i] ? fmtMetrica(tot[i]) : ''}</span>
+      <div class="bar">${segs}</div>
+      <span class="bar-lbl">${MESI_BREVI[i]}</span>
+    </div>`;
+  }).join('');
+}
+
+function renderRecord(lista, sports) {
+  const righe = [];
+  const migliore = (arr, campo) => arr.reduce((best, a) => (a[campo] > (best ? best[campo] : 0) ? a : best), null);
+
+  for (const s of sports) {
+    const S = SPORTS[s];
+    const delloSport = lista.filter((a) => a.sport === s);
+    const km = migliore(delloSport, 'km');
+    const disl = migliore(delloSport, 'dislivello');
+    const dur = migliore(delloSport, 'minuti');
+    if (km) righe.push({ a: km, titolo: `${S.nome}: uscita più lunga`, val: `${fmtNum(km.km, 1)} km` });
+    if (disl) righe.push({ a: disl, titolo: `${S.nome}: più dislivello`, val: `${fmtNum(disl.dislivello)} m` });
+    if (dur && dur !== km) righe.push({ a: dur, titolo: `${S.nome}: più tempo`, val: fmtDurata(dur.minuti) });
+  }
+
+  if (!righe.length) {
+    $('#records').innerHTML = `<div class="empty">Nessun allenamento registrato nel ${state.anno}.</div>`;
+    return;
+  }
+  $('#records').innerHTML = righe.map((r) => `
+    <div class="record" data-date="${r.a.date}">
+      <span class="ico">${SPORTS[r.a.sport].icona}</span>
+      <span class="txt"><strong>${esc(r.titolo)}</strong><span>${fmtDataBreve(r.a.date)}${r.a.tipo ? ' · ' + esc(r.a.tipo) : ''}${r.a.note ? ' · ' + esc(r.a.note) : ''}</span></span>
+      <span class="val">${r.val}</span>
+    </div>`).join('');
+}
+
+/* ---------------- Render: dati ---------------- */
+function renderDati() {
+  const n = state.allenamenti.length;
+  const esempi = state.allenamenti.filter((a) => a.esempio).length;
+  let info = n === 0 ? 'Nessun allenamento registrato.' : `${n} allenamenti registrati`;
+  if (n) {
+    const primo = ordinati(state.allenamenti)[0];
+    info += ` dal ${fmtDataLunga(primo.date).replace(/^\w+ /, '')}.`;
+  }
+  if (esempi) info += ` (${esempi} sono di esempio)`;
+  $('#data-info').textContent = info;
+  $('#remove-sample').hidden = esempi === 0;
+}
+
+function renderSottotitolo() {
+  const now = new Date();
+  const t = totali(delMese(now.getFullYear(), now.getMonth()));
+  const mese = MESI[now.getMonth()];
+  $('#subtitle').textContent = t.n
+    ? `${mese}: ${plurale(t.n, 'allenamento', 'allenamenti')} ·${fmtDurata(t.min)} · ${fmtNum(t.km)} km · ${fmtNum(t.disl)} m D+`
+    : `Nessun allenamento a ${mese.toLowerCase()} — dai che si parte! 💪`;
+}
+
+function render() {
+  renderSottotitolo();
+  renderAvvisi();
+  if (state.vista === 'calendario') renderCalendario();
+  if (state.vista === 'statistiche') renderStatistiche();
+  if (state.vista === 'dati') renderDati();
+  if (state.giornoAperto && $('#day-dialog').open) renderGiorno(state.giornoAperto);
+}
+
+/* ---------------- Navigazione ---------------- */
+function mostraVista(vista) {
+  state.vista = vista;
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${vista}`));
+  $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.view === vista));
+  $('#fab').classList.toggle('hidden', vista === 'dati');
+  window.scrollTo(0, 0);
+  render();
+}
+function cambiaMese(delta) {
+  state.mese = new Date(state.mese.getFullYear(), state.mese.getMonth() + delta, 1);
+  renderCalendario();
+}
+
+/* ---------------- Dialog giorno ---------------- */
+function apriGiorno(key) {
+  const lista = state.allenamenti.filter((a) => a.date === key);
+  if (!lista.length) { apriForm({ date: key }); return; }
+  state.giornoAperto = key;
+  renderGiorno(key);
+  $('#day-dialog').showModal();
+}
+function renderGiorno(key) {
+  const lista = ordinati(state.allenamenti.filter((a) => a.date === key));
+  if (!lista.length) { $('#day-dialog').close(); return; }
+  $('#day-title').textContent = fmtDataLunga(key);
+  $('#day-list').innerHTML = lista.map((a) => {
+    const S = SPORTS[a.sport];
+    const stats = [
+      a.km ? `<span>📏 ${fmtNum(a.km, 1)} km</span>` : '',
+      a.dislivello ? `<span>⛰️ ${fmtNum(a.dislivello)} m</span>` : '',
+      a.minuti ? `<span>⏱️ ${fmtDurata(a.minuti)}</span>` : '',
+      derivato(a) ? `<span>⚡ ${derivato(a)}</span>` : '',
+    ].join('');
+    return `<button class="workout ${a.sport}" data-id="${a.id}">
+      <div class="w-head"><span>${S.icona} ${S.nome}${a.tipo ? ' · ' + esc(a.tipo) : ''}</span><small>modifica ›</small></div>
+      <div class="w-stats">${stats}</div>
+      ${a.note ? `<div class="w-note">${esc(a.note)}</div>` : ''}
+    </button>`;
+  }).join('');
+}
+
+/* ---------------- Form allenamento ---------------- */
+const form = $('#workout-form');
+
+function popolaTipi(sport, selezionato = '') {
+  const tipi = SPORTS[sport].tipi;
+  const opts = tipi.includes(selezionato) || !selezionato ? tipi : [selezionato, ...tipi];
+  form.tipo.innerHTML = opts.map((t) => `<option${t === selezionato ? ' selected' : ''}>${esc(t)}</option>`).join('');
+}
+
+function apriForm(dati = {}) {
+  const esistente = dati.id ? state.allenamenti.find((a) => a.id === dati.id) : null;
+  state.inModifica = esistente ? esistente.id : null;
+  const a = esistente || {
+    date: dati.date || toKey(new Date()),
+    sport: leggi(LAST_SPORT_KEY) || 'bici',
+  };
+  const sport = SPORTS[a.sport] ? a.sport : 'bici';
+
+  form.reset();
+  $('#form-title').textContent = esistente ? 'Modifica allenamento' : 'Nuovo allenamento';
+  $('#delete-workout').hidden = !esistente;
+  $('#form-error').hidden = true;
+  form.date.value = a.date;
+  form.querySelector(`input[name="sport"][value="${sport}"]`).checked = true;
+  popolaTipi(sport, a.tipo || leggi(`${LAST_SPORT_KEY}:${sport}`) || '');
+  form.km.value = a.km ? String(a.km).replace('.', ',') : '';
+  form.dislivello.value = a.dislivello || '';
+  form.ore.value = a.minuti ? Math.floor(a.minuti / 60) : '';
+  form.minuti.value = a.minuti ? pad(a.minuti % 60) : '';
+  form.note.value = a.note || '';
+
+  $('#form-dialog').showModal();
+  if (!esistente) setTimeout(() => form.km.focus(), 50);
+}
+
+function erroreForm(msg) {
+  const el = $('#form-error');
+  el.textContent = msg;
+  el.hidden = false;
+}
+
+function salvaForm(e) {
+  e.preventDefault();
+  const sport = form.sport.value;
+  const date = form.date.value;
+  const num = (v) => Number(String(v).trim().replace(',', '.')) || 0;
+  const kmTesto = form.km.value.trim();
+  if (kmTesto && !/^\d*[.,]?\d*$/.test(kmTesto)) return erroreForm('Km non validi: usa solo numeri, es. 42,5');
+  for (const [campo, nome] of [['dislivello', 'Dislivello'], ['ore', 'Ore'], ['minuti', 'Minuti']]) {
+    if (!/^\d*$/.test(form[campo].value.trim())) return erroreForm(`${nome}: usa solo numeri interi.`);
+  }
+  const km = num(kmTesto);
+  const dislivello = Math.round(num(form.dislivello.value));
+  const minuti = Math.round(num(form.ore.value) * 60 + num(form.minuti.value));
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return erroreForm('Inserisci una data valida.');
+  if (!SPORTS[sport]) return erroreForm('Scegli uno sport.');
+  if (km < 0 || dislivello < 0 || minuti < 0) return erroreForm('I valori non possono essere negativi.');
+  if (!km && !minuti) return erroreForm('Inserisci almeno i km o la durata.');
+
+  const record = normalizza({
+    id: state.inModifica || nuovoId(),
+    date, sport, km, dislivello, minuti,
+    tipo: form.tipo.value,
+    note: form.note.value.trim(),
+  });
+
+  const idx = state.allenamenti.findIndex((a) => a.id === record.id);
+  if (idx >= 0) state.allenamenti[idx] = record;
+  else state.allenamenti.push(record);
+  salva();
+
+  scrivi(LAST_SPORT_KEY, sport);
+  scrivi(`${LAST_SPORT_KEY}:${sport}`, record.tipo);
+
+  $('#form-dialog').close();
+  // Porta il calendario sul mese dell'allenamento salvato
+  const d = fromKey(date);
+  state.mese = new Date(d.getFullYear(), d.getMonth(), 1);
+  render();
+  toast(idx >= 0 ? 'Allenamento aggiornato ✓' : `${SPORTS[sport].icona} Allenamento salvato ✓`);
+}
+
+async function eliminaCorrente() {
+  if (!state.inModifica) return;
+  if (!(await chiedi('Eliminare questo allenamento?', { ok: 'Elimina', pericolo: true }))) return;
+  state.allenamenti = state.allenamenti.filter((a) => a.id !== state.inModifica);
+  salva();
+  $('#form-dialog').close();
+  render();
+  toast('Allenamento eliminato');
+}
+
+/* ---------------- Backup / export ---------------- */
+const suTelefono = () => window.matchMedia('(pointer: coarse)').matches;
+
+/**
+ * Salva un file. Sul telefono apre il menu Condividi (su iPhone: "Salva su File",
+ * AirDrop, Mail…), che funziona anche quando il diario è installato come app.
+ * Restituisce true se il file è stato salvato o condiviso.
+ */
+async function scarica(nome, contenuto, tipo) {
+  if (IN_PROVA) {
+    avvisa('Nella versione di prova online non si possono salvare file. Il backup e l\'export funzioneranno nell\'app installata sul telefono.');
+    return false;
+  }
+  const blob = new Blob([contenuto], { type: tipo });
+  if (suTelefono() && navigator.canShare) {
+    const file = new File([blob], nome, { type: tipo });
+    if (navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: nome });
+        return true;
+      } catch (err) {
+        if (err.name === 'AbortError') return false; // menu chiuso senza salvare
+        // altrimenti prova col download classico
+      }
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nome;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
+async function esportaJson() {
+  const dati = {
+    app: 'diario-massimo',
+    versione: 1,
+    esportato: new Date().toISOString(),
+    allenamenti: ordinati(state.allenamenti),
+  };
+  const ok = await scarica(`diario-massimo-${toKey(new Date())}.json`, JSON.stringify(dati, null, 2), 'application/json');
+  if (!ok) return;
+  scrivi(ULTIMO_BACKUP_KEY, String(Date.now()));
+  renderAvvisi();
+  toast('Backup salvato ✓');
+}
+
+function importaJson(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const dati = JSON.parse(reader.result);
+      const lista = Array.isArray(dati) ? dati : dati.allenamenti;
+      if (!Array.isArray(lista)) throw new Error('formato non riconosciuto');
+      const validi = lista.map(migra).filter(valido).map(normalizza);
+      const mappa = new Map(state.allenamenti.map((a) => [a.id, a]));
+      let nuovi = 0;
+      for (const a of validi) {
+        if (!mappa.has(a.id)) nuovi++;
+        mappa.set(a.id, a);
+      }
+      state.allenamenti = Array.from(mappa.values());
+      salva();
+      render();
+      toast(`Ripristinati ${validi.length} allenamenti (${nuovi} nuovi)`);
+    } catch (err) {
+      avvisa('Impossibile leggere il backup: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+async function esportaCsv() {
+  const num = (n, dec) => (n ? Number(n).toFixed(dec).replace('.', ',') : '0');
+  const cella = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  const righe = [['Data', 'Sport', 'Tipo', 'Km', 'Dislivello (m)', 'Durata (h:mm)', 'Minuti', 'Note'].join(';')];
+  for (const a of ordinati(state.allenamenti)) {
+    righe.push([
+      a.date.split('-').reverse().join('/'),
+      SPORTS[a.sport].nome,
+      cella(a.tipo),
+      num(a.km, 1),
+      a.dislivello,
+      `${Math.floor(a.minuti / 60)}:${pad(a.minuti % 60)}`,
+      a.minuti,
+      cella(a.note),
+    ].join(';'));
+  }
+  const ok = await scarica(`allenamenti-massimo-${toKey(new Date())}.csv`, '\uFEFF' + righe.join('\r\n'), 'text/csv;charset=utf-8');
+  if (ok) toast('CSV esportato ✓');
+}
+
+/* ---------------- Importazione da Garmin Connect (CSV) ----------------
+   Su connect.garmin.com → Attività → Tutte le attività → "Esporta CSV".
+   Il file ha una riga per attività con colonne tipo "Activity Type", "Date",
+   "Title", "Distance", "Time", "Total Ascent" (o le stesse in italiano). */
+
+/** Legge un CSV gestendo virgolette e separatore (virgola o punto e virgola). */
+function leggiCsv(testo) {
+  testo = testo.replace(/^﻿/, '');
+  const primaRiga = testo.split(/\r?\n/, 1)[0];
+  const sep = (primaRiga.match(/;/g) || []).length > (primaRiga.match(/,/g) || []).length ? ';' : ',';
+  const righe = [];
+  let riga = [];
+  let cella = '';
+  let virgolette = false;
+  for (let i = 0; i < testo.length; i++) {
+    const c = testo[i];
+    if (virgolette) {
+      if (c === '"' && testo[i + 1] === '"') { cella += '"'; i++; }
+      else if (c === '"') virgolette = false;
+      else cella += c;
+    } else if (c === '"') virgolette = true;
+    else if (c === sep) { riga.push(cella); cella = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && testo[i + 1] === '\n') i++;
+      riga.push(cella); cella = '';
+      if (riga.some((x) => x.trim() !== '')) righe.push(riga);
+      riga = [];
+    } else cella += c;
+  }
+  riga.push(cella);
+  if (riga.some((x) => x.trim() !== '')) righe.push(riga);
+  return righe;
+}
+
+/** Numero da testo Garmin: "1,234.5", "1.234,5", "12,35", "--". `intero` = valore senza decimali (es. metri). */
+function numeroGarmin(s, intero = false) {
+  s = String(s ?? '').trim().replace(/\s/g, '');
+  if (!s || /^-+$/.test(s)) return 0;
+  const punto = s.lastIndexOf('.');
+  const virgola = s.lastIndexOf(',');
+  let dec = null;
+  if (punto >= 0 && virgola >= 0) {
+    dec = punto > virgola ? '.' : ',';
+  } else if (punto >= 0 || virgola >= 0) {
+    const sep = punto >= 0 ? '.' : ',';
+    const parti = s.split(sep);
+    const migliaia = parti.length > 2 || (intero && parti[parti.length - 1].length === 3);
+    dec = migliaia ? null : sep;
+  }
+  if (dec) s = s.split(dec === '.' ? ',' : '.').join('').replace(dec, '.');
+  else s = s.replace(/[.,]/g, '');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** "01:23:45" / "1:23:45.6" / "45:10" → minuti. */
+function minutiGarmin(s) {
+  const parti = String(s ?? '').trim().split(':').map((x) => Number(x.replace(',', '.')));
+  if (parti.some((x) => !Number.isFinite(x))) return 0;
+  if (parti.length === 3) return Math.round(parti[0] * 60 + parti[1] + parti[2] / 60);
+  if (parti.length === 2) return Math.round(parti[0] + parti[1] / 60);
+  return 0;
+}
+
+/** "2026-02-14 09:12:33", "14/02/2026 09:12" → "2026-02-14". */
+function dataGarmin(s) {
+  s = String(s ?? '').trim();
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  return null;
+}
+
+/** Tipo di attività Garmin → sport del diario (null = da ignorare, es. nuoto o sci in pista). */
+function sportGarmin(tipo) {
+  const t = String(tipo || '').toLowerCase();
+  if (/backcountry|ski ?tour|alpinism|skialp|scialp|splitboard/.test(t)) {
+    return { sport: 'scialpinismo', tipo: 'Gita' };
+  }
+  if (/cross.?country|fondo|nordic|\bxc\b/.test(t)) {
+    return { sport: 'fondo', tipo: /skat/.test(t) ? 'Skating' : 'Classico' };
+  }
+  if (/run|corsa|trail|treadmill|tapis/.test(t)) {
+    let tipoCorsa = 'Strada';
+    if (/trail/.test(t)) tipoCorsa = 'Trail';
+    else if (/treadmill|tapis|indoor/.test(t)) tipoCorsa = 'Tapis roulant';
+    else if (/track|pista/.test(t)) tipoCorsa = 'Pista';
+    return { sport: 'corsa', tipo: tipoCorsa };
+  }
+  if (/ski|sci|snowboard/.test(t)) return null; // sci in pista: non registrato
+  if (/cycl|bik|bici|cicl|ride|gravel|mtb/.test(t)) {
+    let tipoBici = 'Strada';
+    if (/mountain|mtb/.test(t)) tipoBici = 'MTB';
+    else if (/gravel|cyclocross/.test(t)) tipoBici = 'Gravel';
+    else if (/indoor|virtual|rulli|trainer|spin/.test(t)) tipoBici = 'Rulli';
+    return { sport: 'bici', tipo: tipoBici };
+  }
+  return null;
+}
+
+const COLONNE_GARMIN = {
+  tipo: ['activity type', 'tipo di attività', 'tipo attività', 'tipo di attivita', 'attività', 'tipo'],
+  data: ['date', 'data', 'start time', 'ora di inizio'],
+  titolo: ['title', 'titolo', 'nome', 'activity name', 'nome attività'],
+  distanza: ['distance', 'distanza'],
+  tempo: ['time', 'tempo', 'duration', 'durata', 'moving time', 'tempo in movimento', 'elapsed time', 'tempo trascorso'],
+  ascesa: ['total ascent', 'ascesa totale', 'salita totale', 'dislivello positivo', 'elev gain', 'elevation gain'],
+};
+
+/** C'è già un allenamento uguale (stesso giorno e sport, km o durata quasi uguali)? */
+function giaPresente(a, lista = state.allenamenti) {
+  return lista.some((b) => b.date === a.date && b.sport === a.sport
+    && Math.abs((b.km || 0) - a.km) <= Math.max(0.5, a.km * 0.03)
+    && (!a.km ? Math.abs((b.minuti || 0) - a.minuti) <= 5 : true));
+}
+
+/** Analizza il CSV di Garmin e restituisce cosa si può importare (senza salvare). */
+function analizzaGarmin(testo) {
+  const righe = leggiCsv(testo);
+  if (righe.length < 2) throw new Error('il file è vuoto');
+  const intest = righe[0].map((h) => h.trim().toLowerCase());
+  const col = {};
+  for (const [chiave, nomi] of Object.entries(COLONNE_GARMIN)) {
+    col[chiave] = nomi.map((n) => intest.indexOf(n)).find((i) => i >= 0) ?? -1;
+  }
+  if (col.tipo < 0 || col.data < 0) {
+    throw new Error('non sembra un export di Garmin Connect (mancano le colonne "Tipo di attività" e "Data")');
+  }
+
+  const risultato = { nuovi: [], giaPresenti: 0, ignorati: {}, errori: 0 };
+  const esistentiId = new Set(state.allenamenti.map((a) => a.id));
+  const simile = giaPresente;
+
+  for (const r of righe.slice(1)) {
+    const cella = (k) => (col[k] >= 0 ? r[col[k]] ?? '' : '');
+    const tipoGarmin = cella('tipo').trim();
+    const mapping = sportGarmin(tipoGarmin);
+    if (!mapping) {
+      const k = tipoGarmin || 'Sconosciuto';
+      risultato.ignorati[k] = (risultato.ignorati[k] || 0) + 1;
+      continue;
+    }
+    const date = dataGarmin(cella('data'));
+    if (!date) { risultato.errori++; continue; }
+
+    const a = normalizza({
+      id: 'garmin-' + cella('data').trim().replace(/[^0-9]/g, '') + '-' + mapping.sport,
+      date,
+      sport: mapping.sport,
+      tipo: mapping.tipo,
+      km: Math.round(numeroGarmin(cella('distanza')) * 100) / 100,
+      dislivello: numeroGarmin(cella('ascesa'), true),
+      minuti: minutiGarmin(cella('tempo')),
+      note: cella('titolo').trim(),
+    });
+    if (!a.km && !a.minuti) { risultato.errori++; continue; }
+    if (esistentiId.has(a.id) || simile(a) || risultato.nuovi.some((b) => b.id === a.id)) {
+      risultato.giaPresenti++;
+      continue;
+    }
+    risultato.nuovi.push(a);
+  }
+  return risultato;
+}
+
+function riepilogoGarmin(r) {
+  const perSport = SPORT_KEYS
+    .map((s) => [s, r.nuovi.filter((a) => a.sport === s).length])
+    .filter(([, n]) => n)
+    .map(([s, n]) => `  ${SPORTS[s].icona} ${SPORTS[s].nome}: ${n}`);
+  const righe = [`Allenamenti nuovi da importare: ${r.nuovi.length}`, ...perSport];
+  if (r.giaPresenti) righe.push('', `Già presenti nel diario (saltati): ${r.giaPresenti}`);
+  const ign = Object.entries(r.ignorati);
+  if (ign.length) {
+    righe.push('', `Altre attività ignorate: ${ign.reduce((t, [, n]) => t + n, 0)}`);
+    righe.push('  ' + ign.map(([t, n]) => `${t} (${n})`).join(', '));
+  }
+  if (r.errori) righe.push('', `Righe non leggibili: ${r.errori}`);
+  return righe.join('\n');
+}
+
+function importaGarmin(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    let r;
+    try {
+      r = analizzaGarmin(String(reader.result));
+    } catch (err) {
+      avvisa('Impossibile leggere il file Garmin: ' + err.message);
+      return;
+    }
+    if (!r.nuovi.length) {
+      avvisa('Nessun allenamento nuovo da importare.\n\n' + riepilogoGarmin(r));
+      return;
+    }
+    if (!(await chiedi(riepilogoGarmin(r), { ok: 'Importa' }))) return;
+    state.allenamenti.push(...r.nuovi);
+    salva();
+    // Mostra il mese dell'attività più recente importata
+    const ultima = ordinati(r.nuovi).pop();
+    const d = fromKey(ultima.date);
+    state.mese = new Date(d.getFullYear(), d.getMonth(), 1);
+    mostraVista('calendario');
+    toast(`⌚ Importati ${r.nuovi.length} allenamenti da Garmin`);
+  };
+  reader.readAsText(file);
+}
+
+/* ---------------- Inserimento di più allenamenti insieme ---------------- */
+function rigaBulkHtml(date, sport) {
+  const opzioni = SPORT_KEYS.map((s) =>
+    `<option value="${s}"${s === sport ? ' selected' : ''}>${SPORTS[s].icona} ${SPORTS[s].breve}</option>`).join('');
+  return `<div class="bulk-row">
+    <div class="bulk-top">
+      <input type="date" name="date" value="${date}" aria-label="Data">
+      <select name="sport" aria-label="Sport">${opzioni}</select>
+      <button type="button" class="icon-btn close" data-remove aria-label="Rimuovi riga">×</button>
+    </div>
+    <div class="bulk-nums">
+      <label><span>Km</span><input name="km" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+      <label><span>D+ (m)</span><input name="disl" inputmode="numeric" autocomplete="off" placeholder="0"></label>
+      <label><span>Ore</span><input name="ore" inputmode="numeric" autocomplete="off" placeholder="0"></label>
+      <label><span>Min</span><input name="min" inputmode="numeric" autocomplete="off" placeholder="00"></label>
+    </div>
+  </div>`;
+}
+
+/** Nuova riga: parte dal giorno prima dell'ultima riga e ne copia lo sport. */
+function aggiungiRigaBulk() {
+  const righe = $$('#bulk-rows .bulk-row');
+  const ultima = righe[righe.length - 1];
+  let date = toKey(new Date());
+  let sport = leggi(LAST_SPORT_KEY) || 'bici';
+  if (ultima) {
+    const d = fromKey(ultima.querySelector('[name="date"]').value || date);
+    d.setDate(d.getDate() - 1);
+    date = toKey(d);
+    sport = ultima.querySelector('[name="sport"]').value;
+  }
+  if (!SPORTS[sport]) sport = 'bici';
+  $('#bulk-rows').insertAdjacentHTML('beforeend', rigaBulkHtml(date, sport));
+  aggiornaContoBulk();
+  return $$('#bulk-rows .bulk-row').pop();
+}
+
+function leggiRigaBulk(riga) {
+  const v = (n) => riga.querySelector(`[name="${n}"]`).value.trim();
+  const numeri = [v('km'), v('disl'), v('ore'), v('min')];
+  if (numeri.every((x) => !x)) return { vuota: true };
+  if (!numeri.every((x) => !x || /^\d*[.,]?\d*$/.test(x))) return { errore: 'usa solo numeri' };
+  const num = (x) => Number(x.replace(',', '.')) || 0;
+  const date = v('date');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { errore: 'manca la data' };
+  const km = num(v('km'));
+  const minuti = Math.round(num(v('ore')) * 60 + num(v('min')));
+  if (!km && !minuti) return { errore: 'servono i km o la durata' };
+  const sport = SPORTS[v('sport')] ? v('sport') : 'bici';
+  return {
+    a: normalizza({
+      id: nuovoId(), date, sport, km, minuti,
+      dislivello: num(v('disl')),
+      tipo: leggi(`${LAST_SPORT_KEY}:${sport}`) || SPORTS[sport].tipi[0],
+    }),
+  };
+}
+
+function righeBulkCompilate() {
+  return $$('#bulk-rows .bulk-row').filter((r) => !leggiRigaBulk(r).vuota).length;
+}
+function aggiornaContoBulk() {
+  const n = righeBulkCompilate();
+  $('#bulk-count').textContent = n ? `${plurale(n, 'allenamento', 'allenamenti')} da salvare` : '';
+}
+
+function apriBulk() {
+  $('#bulk-rows').innerHTML = '';
+  $('#bulk-error').hidden = true;
+  for (let i = 0; i < 3; i++) aggiungiRigaBulk();
+  $('#bulk-dialog').showModal();
+}
+
+/** Chiede conferma prima di chiudere se ci sono righe compilate non salvate. */
+async function chiudiBulk() {
+  if (righeBulkCompilate() > 0
+    && !(await chiedi('Uscire senza salvare gli allenamenti inseriti?', { ok: 'Esci senza salvare', annulla: 'Continua', pericolo: true }))) return;
+  $('#bulk-dialog').close();
+}
+
+function salvaBulk() {
+  const nuovi = [];
+  const errori = [];
+  let saltati = 0;
+  $$('#bulk-rows .bulk-row').forEach((riga, i) => {
+    riga.classList.remove('errore');
+    const r = leggiRigaBulk(riga);
+    if (r.vuota) return;
+    if (r.errore) {
+      errori.push(`riga ${i + 1}: ${r.errore}`);
+      riga.classList.add('errore');
+      return;
+    }
+    if (giaPresente(r.a) || giaPresente(r.a, nuovi)) { saltati++; return; }
+    nuovi.push(r.a);
+  });
+
+  const el = $('#bulk-error');
+  if (errori.length) {
+    el.textContent = 'Controlla ' + errori.join(' · ');
+    el.hidden = false;
+    return;
+  }
+  if (!nuovi.length) {
+    el.textContent = saltati ? 'Questi allenamenti sono già nel diario.' : 'Compila almeno una riga.';
+    el.hidden = false;
+    return;
+  }
+  state.allenamenti.push(...nuovi);
+  salva();
+  $('#bulk-dialog').close();
+  const d = fromKey(ordinati(nuovi).pop().date);
+  state.mese = new Date(d.getFullYear(), d.getMonth(), 1);
+  mostraVista('calendario');
+  toast(`${nuovi.length === 1 ? 'Salvato' : 'Salvati'} ${plurale(nuovi.length, 'allenamento', 'allenamenti')}${saltati ? ` (${saltati} già presenti)` : ''} ✓`);
+}
+
+/* ---------------- Dati di esempio ---------------- */
+function caricaEsempi(silenzioso = false) {
+  const out = [];
+  const rnd = (min, max) => min + Math.random() * (max - min);
+  const fine = new Date();
+  const inizio = new Date(fine.getFullYear() - 1, fine.getMonth(), 1);
+  const giriBici = ['Giro del lago', 'Salita al Ghisallo', 'Uscita col gruppo', 'Pianura con vento', 'Colle di sera'];
+  const note = {
+    scialpinismo: ['Neve perfetta', 'Pellate fino al rifugio', 'Un po\' di crosta in discesa'],
+    fondo: ['Anello lungo', 'Neve veloce', 'Tecnica e ritmo'],
+    corsa: ['Lungo lento', 'Ripetute', 'Corsa defaticante'],
+  };
+  const pesca = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+  for (let d = new Date(inizio); d <= fine; d.setDate(d.getDate() + 1)) {
+    const mese = d.getMonth();
+    const dow = (d.getDay() + 6) % 7;
+    const inverno = mese === 11 || mese <= 2;
+    const key = toKey(d);
+
+    if (inverno && (dow === 5 || dow === 6) && Math.random() < 0.75) {
+      if (Math.random() < 0.6) {
+        const disl = Math.round(rnd(700, 1600) / 10) * 10;
+        out.push({ date: key, sport: 'scialpinismo', tipo: Math.random() < 0.85 ? 'Gita' : 'Pista', km: Number(rnd(8, 16).toFixed(1)), dislivello: disl, minuti: Math.round((disl / rnd(450, 650)) * 60 + 50), note: pesca(note.scialpinismo) });
+      } else {
+        const km = Number(rnd(15, 35).toFixed(1));
+        out.push({ date: key, sport: 'fondo', tipo: Math.random() < 0.6 ? 'Skating' : 'Classico', km, dislivello: Math.round(km * rnd(8, 20)), minuti: Math.round((km / rnd(11, 16)) * 60), note: pesca(note.fondo) });
+      }
+    } else if (!inverno && (dow === 5 || dow === 6) && Math.random() < 0.85) {
+      const km = Number(rnd(60, 130).toFixed(1));
+      out.push({ date: key, sport: 'bici', tipo: Math.random() < 0.8 ? 'Strada' : 'Gravel', km, dislivello: Math.round(km * rnd(8, 18)), minuti: Math.round((km / rnd(24, 29)) * 60), note: giriBici[Math.floor(Math.random() * giriBici.length)] });
+    }
+    if ((dow === 1 || dow === 3) && Math.random() < (inverno ? 0.45 : 0.6)) {
+      const km = Number(rnd(30, 55).toFixed(1));
+      out.push({ date: key, sport: 'bici', tipo: inverno ? 'Rulli' : 'Strada', km, dislivello: inverno ? 0 : Math.round(km * rnd(5, 12)), minuti: Math.round((km / rnd(25, 30)) * 60), note: '' });
+    }
+    if ((dow === 2 || dow === 4) && Math.random() < 0.55) {
+      const km = Number(rnd(7, 14).toFixed(1));
+      const trail = Math.random() < 0.25;
+      out.push({ date: key, sport: 'corsa', tipo: trail ? 'Trail' : 'Strada', km, dislivello: Math.round(km * (trail ? rnd(30, 60) : rnd(3, 10))), minuti: Math.round(km * rnd(trail ? 6.5 : 5.2, trail ? 8 : 6.1)), note: note.corsa[Math.floor(Math.random() * 3)] });
+    }
+  }
+  state.allenamenti.push(...out.map((a) => normalizza({ ...a, esempio: true })));
+  salva();
+  render();
+  if (!silenzioso) toast(`Caricati ${out.length} allenamenti di esempio`);
+}
+function rimuoviEsempi() {
+  const prima = state.allenamenti.length;
+  state.allenamenti = state.allenamenti.filter((a) => !a.esempio);
+  salva();
+  render();
+  toast(`Rimossi ${prima - state.allenamenti.length} allenamenti di esempio`);
+}
+async function cancellaTutto() {
+  if (!state.allenamenti.length) return;
+  if (!(await chiedi(`Cancellare TUTTI i ${state.allenamenti.length} allenamenti? L'operazione non si può annullare (a meno che tu non abbia un backup).`, { ok: 'Cancella tutto', pericolo: true }))) return;
+  state.allenamenti = [];
+  salva();
+  render();
+  toast('Tutti gli allenamenti sono stati cancellati');
+}
+
+/* ---------------- Conferme e messaggi (dentro la pagina) ---------------- */
+function chiedi(testo, { ok = 'OK', annulla = 'Annulla', pericolo = false, soloOk = false } = {}) {
+  return new Promise((resolve) => {
+    const d = $('#confirm-dialog');
+    const si = $('#confirm-yes');
+    const no = $('#confirm-no');
+    $('#confirm-text').textContent = testo;
+    si.textContent = ok;
+    si.className = 'btn ' + (pericolo ? 'danger-fill' : 'primary');
+    no.textContent = annulla;
+    no.hidden = soloOk;
+    const fine = (valore) => {
+      d.removeEventListener('close', allaChiusura);
+      si.onclick = null;
+      no.onclick = null;
+      if (d.open) d.close();
+      resolve(valore);
+    };
+    const allaChiusura = () => fine(false);
+    si.onclick = () => fine(true);
+    no.onclick = () => fine(false);
+    d.addEventListener('close', allaChiusura);
+    d.showModal();
+    si.focus();
+  });
+}
+const avvisa = (testo) => chiedi(testo, { soloOk: true });
+
+/* ---------------- Toast ---------------- */
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* ---------------- Eventi ---------------- */
+$('#prev-month').addEventListener('click', () => cambiaMese(-1));
+$('#next-month').addEventListener('click', () => cambiaMese(1));
+$('#today-btn').addEventListener('click', () => {
+  const n = new Date();
+  state.mese = new Date(n.getFullYear(), n.getMonth(), 1);
+  renderCalendario();
+});
+$('#calendar').addEventListener('click', (e) => {
+  const day = e.target.closest('.day');
+  if (day) apriGiorno(day.dataset.date);
+});
+
+// Swipe orizzontale sul calendario per cambiare mese
+let touchX = null;
+$('#calendar').addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
+$('#calendar').addEventListener('touchend', (e) => {
+  if (touchX === null) return;
+  const dx = e.changedTouches[0].clientX - touchX;
+  touchX = null;
+  if (Math.abs(dx) > 60) cambiaMese(dx < 0 ? 1 : -1);
+});
+
+$('#prev-year').addEventListener('click', () => { state.anno--; renderStatistiche(); });
+$('#next-year').addEventListener('click', () => { state.anno++; renderStatistiche(); });
+$('#sport-filter').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) { state.filtroSport = b.dataset.sport; renderStatistiche(); }
+});
+$('#metric-switch').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) { state.metrica = b.dataset.metric; renderStatistiche(); }
+});
+$('#year-chart').addEventListener('click', (e) => {
+  const col = e.target.closest('.bar-col');
+  if (!col) return;
+  state.mese = new Date(state.anno, Number(col.dataset.month), 1);
+  mostraVista('calendario');
+});
+$('#records').addEventListener('click', (e) => {
+  const r = e.target.closest('.record');
+  if (r) apriGiorno(r.dataset.date);
+});
+
+$$('.tabbar button').forEach((b) => b.addEventListener('click', () => mostraVista(b.dataset.view)));
+$('#fab').addEventListener('click', () => apriForm());
+
+$('#day-list').addEventListener('click', (e) => {
+  const w = e.target.closest('.workout');
+  if (w) apriForm({ id: w.dataset.id });
+});
+$('#day-add').addEventListener('click', () => apriForm({ date: state.giornoAperto }));
+$('#day-dialog').addEventListener('close', () => { state.giornoAperto = null; });
+
+$('#sport-picker').addEventListener('change', (e) => {
+  const sport = e.target.value;
+  popolaTipi(sport, leggi(`${LAST_SPORT_KEY}:${sport}`) || '');
+});
+form.addEventListener('submit', salvaForm);
+$('#delete-workout').addEventListener('click', eliminaCorrente);
+
+$$('[data-close]').forEach((b) => b.addEventListener('click', () => {
+  const d = b.closest('dialog');
+  if (d.id === 'bulk-dialog') { chiudiBulk(); return; }
+  d.close();
+}));
+// Chiudi i dialog cliccando fuori (non quello multiplo: si perderebbe quanto scritto)
+$$('dialog').forEach((d) => d.addEventListener('click', (e) => {
+  if (e.target === d && d.id !== 'bulk-dialog') d.close();
+}));
+
+// Inserimento multiplo
+$('#open-bulk').addEventListener('click', apriBulk);
+$('#bulk-add-row').addEventListener('click', () => {
+  const riga = aggiungiRigaBulk();
+  riga.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+});
+$('#bulk-rows').addEventListener('click', (e) => {
+  const x = e.target.closest('[data-remove]');
+  if (!x) return;
+  if ($$('#bulk-rows .bulk-row').length > 1) x.closest('.bulk-row').remove();
+  else x.closest('.bulk-row').querySelectorAll('.bulk-nums input').forEach((i) => { i.value = ''; });
+  aggiornaContoBulk();
+});
+$('#bulk-rows').addEventListener('input', (e) => {
+  e.target.closest('.bulk-row')?.classList.remove('errore');
+  aggiornaContoBulk();
+});
+$('#bulk-save').addEventListener('click', salvaBulk);
+$('#bulk-dialog').addEventListener('cancel', (e) => { e.preventDefault(); chiudiBulk(); });
+
+$('#export-json').addEventListener('click', esportaJson);
+$('#import-json').addEventListener('change', (e) => {
+  if (e.target.files[0]) importaJson(e.target.files[0]);
+  e.target.value = '';
+});
+$('#import-garmin').addEventListener('change', (e) => {
+  if (e.target.files[0]) importaGarmin(e.target.files[0]);
+  e.target.value = '';
+});
+$('#export-csv').addEventListener('click', esportaCsv);
+$('#load-sample').addEventListener('click', caricaEsempi);
+$('#remove-sample').addEventListener('click', rimuoviEsempi);
+$('#delete-all').addEventListener('click', cancellaTutto);
+
+/* ---------------- App installata (iPhone) ---------------- */
+const suIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const installata = () => window.navigator.standalone === true
+  || window.matchMedia('(display-mode: standalone)').matches;
+
+/** Avvisi in cima al calendario: come installare l'app e promemoria backup. */
+function renderAvvisi() {
+  const avvisi = [];
+
+  const esempi = state.allenamenti.filter((a) => a.esempio).length;
+  if (esempi) {
+    avvisi.push(`<div class="avviso" data-avviso="esempi">
+      <span class="ico">🧪</span>
+      <span class="txt"><strong>Stai guardando dati di esempio</strong>${esempi} allenamenti inventati, per vedere come funziona. Toglili quando inizi a usarlo davvero.</span>
+      <button class="btn small" data-azione="rimuovi-esempi">Rimuovi</button>
+    </div>`);
+  }
+
+  if (!IN_PROVA && suIos() && !installata() && !leggi(AVVISO_HOME_KEY)) {
+    avvisi.push(`<div class="avviso" data-avviso="home">
+      <span class="ico">📲</span>
+      <span class="txt"><strong>Mettila nella schermata Home</strong>
+        Tocca <b>Condividi</b> <span class="share-ico" aria-label="icona Condividi">⬆︎</span> in basso, poi <b>Aggiungi alla schermata Home</b>. Si aprirà come un'app.</span>
+      <button class="icon-btn close" data-chiudi="home" aria-label="Chiudi">×</button>
+    </div>`);
+  }
+
+  const n = state.allenamenti.filter((a) => !a.esempio).length;
+  const ultimo = Number(leggi(ULTIMO_BACKUP_KEY)) || 0;
+  const giorni = ultimo ? Math.floor((Date.now() - ultimo) / 86400000) : null;
+  if (!IN_PROVA && n >= 10 && (giorni === null || giorni >= 30)) {
+    const quando = giorni === null ? 'Non hai ancora fatto un backup' : `Ultimo backup ${giorni} giorni fa`;
+    avvisi.push(`<div class="avviso" data-avviso="backup">
+      <span class="ico">💾</span>
+      <span class="txt"><strong>${quando}</strong>I dati sono solo su questo telefono: salvane una copia su File o iCloud.</span>
+      <button class="btn primary small" data-azione="backup">Backup</button>
+    </div>`);
+  }
+  $('#avvisi').innerHTML = avvisi.join('');
+}
+
+$('#avvisi').addEventListener('click', (e) => {
+  if (e.target.closest('[data-chiudi="home"]')) {
+    scrivi(AVVISO_HOME_KEY, '1');
+    renderAvvisi();
+  }
+  if (e.target.closest('[data-azione="backup"]')) esportaJson();
+  if (e.target.closest('[data-azione="rimuovi-esempi"]')) rimuoviEsempi();
+});
+
+// Modalità offline: attiva quando il diario è pubblicato in HTTPS.
+// In locale sul Mac resta spenta (così ogni modifica si vede subito), salvo aprire con ?offline
+if (!IN_PROVA && 'serviceWorker' in navigator
+  && (location.protocol === 'https:' || new URLSearchParams(location.search).has('offline'))) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* non bloccante */ });
+}
+// Chiede al sistema di non cancellare i dati del diario per liberare spazio
+if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persist().catch(() => {});
+}
+
+// Versione di prova online: alla prima apertura mostra un anno di dati di esempio
+const ESEMPI_VISTI_KEY = 'diario-massimo:esempi-visti';
+if (IN_PROVA && !state.allenamenti.length && !leggi(ESEMPI_VISTI_KEY)) {
+  scrivi(ESEMPI_VISTI_KEY, '1');
+  caricaEsempi(true);
+}
+
+render();
