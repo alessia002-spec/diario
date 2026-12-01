@@ -2,7 +2,7 @@
    (in montagna, in aereo…). Mostra subito la copia salvata e, se c'è rete,
    scarica in sottofondo la versione nuova per la prossima apertura.
    Quando cambi i file dell'app, aumenta VERSIONE. */
-const VERSIONE = 'diario-20261201-1616';
+const VERSIONE = 'diario-20261201-1728';
 const FILE_APP = [
   './',
   './index.html',

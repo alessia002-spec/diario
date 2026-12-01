@@ -13,10 +13,12 @@
   --scialpinismo: #2563eb;
   --fondo: #7c3aed;
   --corsa: #16a34a;
+  --forza: #db2777;
   --bici-soft: #ffedd5;
   --scialpinismo-soft: #dbeafe;
   --fondo-soft: #ede9fe;
   --corsa-soft: #dcfce7;
+  --forza-soft: #fce7f3;
 
   --radius: 14px;
   color-scheme: light;
@@ -38,6 +40,8 @@
     --fondo: #a78bfa;
     --fondo-soft: rgba(139, 92, 246, 0.25);
     --corsa-soft: rgba(22, 163, 74, 0.22);
+    --forza: #f472b6;
+    --forza-soft: rgba(219, 39, 119, 0.24);
     color-scheme: dark;
   }
 }
@@ -56,6 +60,8 @@
   --fondo: #a78bfa;
   --fondo-soft: rgba(139, 92, 246, 0.25);
   --corsa-soft: rgba(22, 163, 74, 0.22);
+    --forza: #f472b6;
+    --forza-soft: rgba(219, 39, 119, 0.24);
   color-scheme: dark;
 }
 
@@ -132,6 +138,7 @@ h1 { font-size: 1.6rem; margin: 0; letter-spacing: -0.02em; }
 .chip.scialpinismo   { background: var(--scialpinismo-soft);   box-shadow: inset 3px 0 var(--scialpinismo); }
 .chip.fondo   { background: var(--fondo-soft);   box-shadow: inset 3px 0 var(--fondo); }
 .chip.corsa { background: var(--corsa-soft); box-shadow: inset 3px 0 var(--corsa); }
+.chip.forza { background: var(--forza-soft); box-shadow: inset 3px 0 var(--forza); }
 .more { font-size: 0.68rem; color: var(--muted); padding-left: 3px; }
 
 @media (min-width: 640px) {
@@ -145,10 +152,8 @@ h1 { font-size: 1.6rem; margin: 0; letter-spacing: -0.02em; }
 .section-head .section-title { margin-bottom: 10px; }
 
 .summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.summary-grid .stat-card.totale { grid-column: 1 / -1; }
 @media (min-width: 720px) {
   .summary-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-  .summary-grid .stat-card.totale { grid-column: auto; }
 }
 
 .stat-card {
@@ -159,6 +164,7 @@ h1 { font-size: 1.6rem; margin: 0; letter-spacing: -0.02em; }
 .stat-card.scialpinismo   { border-top-color: var(--scialpinismo); }
 .stat-card.fondo   { border-top-color: var(--fondo); }
 .stat-card.corsa { border-top-color: var(--corsa); }
+.stat-card.forza { border-top-color: var(--forza); }
 .stat-card.totale { border-top-color: var(--accent); }
 .stat-card.vuoto { opacity: 0.55; }
 .stat-card h4 { margin: 0 0 8px; font-size: 0.95rem; display: flex; flex-wrap: wrap; gap: 2px 6px; justify-content: space-between; }
@@ -201,6 +207,7 @@ h1 { font-size: 1.6rem; margin: 0; letter-spacing: -0.02em; }
 .seg.scialpinismo   { background: var(--scialpinismo); }
 .seg.fondo   { background: var(--fondo); }
 .seg.corsa { background: var(--corsa); }
+.seg.forza { background: var(--forza); }
 .bar-lbl { font-size: 0.7rem; color: var(--muted); }
 .bar-col.corrente .bar-lbl { color: var(--text); font-weight: 700; }
 @media (min-width: 640px) { .bar-val { font-size: 0.72rem; } .bar { height: 200px; } }
@@ -290,6 +297,7 @@ dialog::backdrop { background: rgba(10, 12, 16, 0.5); }
 .workout.scialpinismo   { border-left-color: var(--scialpinismo); }
 .workout.fondo   { border-left-color: var(--fondo); }
 .workout.corsa { border-left-color: var(--corsa); }
+.workout.forza { border-left-color: var(--forza); }
 .workout:hover { background: var(--surface-2); }
 .workout .w-head { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
 .workout .w-head small { color: var(--muted); font-weight: 500; }
@@ -297,9 +305,14 @@ dialog::backdrop { background: rgba(10, 12, 16, 0.5); }
 .workout .w-note { margin-top: 6px; font-size: 0.85rem; color: var(--muted); white-space: pre-wrap; }
 
 /* ---------- Form ---------- */
-.sport-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 16px; }
+.sport-picker { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.sport-picker label { grid-column: span 2; min-width: 0; }
+.sport-picker label:nth-child(n+4) { grid-column: span 3; }
 .sport-picker input { position: absolute; opacity: 0; pointer-events: none; }
-@media (min-width: 480px) { .sport-picker { grid-template-columns: repeat(4, 1fr); } }
+@media (min-width: 520px) {
+  .sport-picker { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sport-picker label, .sport-picker label:nth-child(n+4) { grid-column: auto; }
+}
 .sport-picker span {
   display: block; text-align: center; padding: 10px 4px; border-radius: 12px;
   border: 2px solid var(--border); cursor: pointer; font-size: 0.9rem; line-height: 1.5;
@@ -308,6 +321,7 @@ dialog::backdrop { background: rgba(10, 12, 16, 0.5); }
 .sport-picker input[value="scialpinismo"]:checked + span { border-color: var(--scialpinismo); background: var(--scialpinismo-soft); font-weight: 600; }
 .sport-picker input[value="fondo"]:checked + span { border-color: var(--fondo); background: var(--fondo-soft); font-weight: 600; }
 .sport-picker input[value="corsa"]:checked + span { border-color: var(--corsa); background: var(--corsa-soft); font-weight: 600; }
+.sport-picker input[value="forza"]:checked + span { border-color: var(--forza); background: var(--forza-soft); font-weight: 600; }
 .sport-picker input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Campi del modulo: tutti alti uguali, testo a sinistra, anche su iPhone */
@@ -437,3 +451,25 @@ dialog.confirm { width: min(400px, calc(100vw - 32px)); }
   font-size: 0.95rem; font-weight: 600; color: var(--muted); letter-spacing: 0.01em;
 }
 .dedica .cuore { font-size: 1.1rem; line-height: 1; }
+
+/* ---------- Forza: esercizi ---------- */
+.esercizi-righe { display: grid; gap: 8px; }
+.esercizi-righe:empty { display: none; }
+.esercizio { border: 1px solid var(--border); border-radius: 12px; padding: 8px; background: var(--surface); display: grid; gap: 6px; }
+.es-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.es-top .icon-btn.close { width: 32px; height: 32px; }
+.es-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.field .es-nums .unit { height: 42px; padding: 0 8px; gap: 4px; }
+.field .es-nums .unit input { text-align: center; }
+.field .es-nums .unit em { font-size: 0.75rem; }
+#esercizi-aggiungi { justify-self: start; }
+
+.w-esercizi { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px dashed var(--border); display: grid; gap: 3px; font-size: 0.88rem; }
+.w-esercizi li { display: flex; justify-content: space-between; gap: 10px; }
+.w-esercizi b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.records-sub { margin: 10px 0 0; font-size: 0.9rem; color: var(--muted); }
+.record em.su { font-style: normal; color: var(--corsa); font-weight: 600; }
+#sport-filter button { padding: 6px 1px; }
+.sport-picker label { display: flex; }
+.sport-picker span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.85rem; padding: 10px 2px; }

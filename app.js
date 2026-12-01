@@ -1,7 +1,7 @@
 'use strict';
 
 /* =========================================================
-   Diario allenamenti di Massimo — bici, sci alpinismo, sci di fondo, corsa
+   Diario allenamenti di Massimo — bici, sci alpinismo, sci di fondo, corsa, forza
    Dati salvati in localStorage (solo su questo dispositivo).
    ========================================================= */
 
@@ -15,7 +15,12 @@ const SPORTS = {
   scialpinismo: { nome: 'Sci Alpinismo', breve: 'Sci Alp.', icona: '🏔️', tipi: ['Gita', 'Pista', 'Gara'] },
   fondo:        { nome: 'Sci di fondo', breve: 'Fondo',  icona: '🎿', tipi: ['Skating', 'Classico'] },
   corsa:        { nome: 'Corsa',        breve: 'Corsa',  icona: '🏃', tipi: ['Strada', 'Trail', 'Pista', 'Tapis roulant'] },
+  forza:        { nome: 'Forza',        breve: 'Forza',  icona: '🏋️', tipi: ['Pesi', 'Corpo libero', 'Circuito', 'Core e stretching'], palestra: true },
 };
+
+/** Esercizi suggeriti mentre si scrive (insieme a quelli già usati da Massimo). */
+const ESERCIZI_COMUNI = ['Panca piana', 'Squat', 'Stacco da terra', 'Military press', 'Rematore con bilanciere', 'Trazioni', 'Lat machine',
+  'Leg press', 'Affondi', 'Hip thrust', 'Curl bicipiti', 'French press', 'Dip', 'Calf raise', 'Plank', 'Crunch', 'Russian twist', 'Pulley'];
 
 /** Converte i vecchi allenamenti "sci" (versione con un solo sport sci). */
 function migra(a) {
@@ -90,7 +95,9 @@ function totali(lista) {
     km: t.km + (a.km || 0),
     disl: t.disl + (a.dislivello || 0),
     min: t.min + (a.minuti || 0),
-  }), { n: 0, km: 0, disl: 0, min: 0 });
+    esercizi: t.esercizi + (a.esercizi || []).length,
+    volume: t.volume + volume(a),
+  }), { n: 0, km: 0, disl: 0, min: 0, esercizi: 0, volume: 0 });
 }
 
 /* ---------------- Stato & storage ---------------- */
@@ -109,9 +116,38 @@ function normalizza(a) {
     dislivello: Math.max(0, Math.round(Number(a.dislivello) || 0)),
     minuti: Math.max(0, Math.round(Number(a.minuti) || 0)),
     note: String(a.note || ''),
+    ...(a.sport === 'forza' && Array.isArray(a.esercizi) && a.esercizi.length
+      ? { esercizi: a.esercizi.map(normalizzaEsercizio).filter((e) => e.nome) } : {}),
     ...(a.esempio ? { esempio: true } : {}),
   };
 }
+function normalizzaEsercizio(e) {
+  return {
+    nome: String(e?.nome || '').trim().slice(0, 60),
+    serie: Math.max(0, Math.round(Number(e?.serie) || 0)),
+    rip: String(e?.rip ?? '').trim().slice(0, 10),
+    kg: Math.max(0, Number(e?.kg) || 0),
+  };
+}
+
+/* ---------------- Esercizi di forza ---------------- */
+/** "Panca piana 4 × 8 × 60 kg" */
+function fmtEsercizio(e) {
+  const parti = [];
+  if (e.serie) parti.push(String(e.serie));
+  if (e.rip) parti.push(e.rip);
+  let txt = parti.join(' × ');
+  if (e.kg) txt += `${txt ? ' × ' : ''}${fmtNum(e.kg, 1)} kg`;
+  return txt;
+}
+/** Volume = serie × ripetizioni × kg (solo dove sono tutti numeri). */
+function volume(a) {
+  return (a.esercizi || []).reduce((t, e) => t + (e.serie || 0) * (parseInt(e.rip, 10) || 0) * (e.kg || 0), 0);
+}
+function fmtVolume(kg) {
+  return kg >= 1000 ? `${fmtNum(kg / 1000, 1)} t` : `${fmtNum(kg)} kg`;
+}
+const chiaveEsercizio = (nome) => nome.trim().toLowerCase().replace(/\s+/g, ' ');
 function carica() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
@@ -179,7 +215,9 @@ function renderCalendario() {
     if (i % 7 >= 5) cls.push('weekend');
 
     const chips = lista.slice(0, 3).map((a) => {
-      const val = a.km ? `${fmtNum(a.km)}` : fmtDurata(a.minuti);
+      const val = a.km ? `${fmtNum(a.km)}`
+        : a.minuti ? fmtDurata(a.minuti)
+        : `${(a.esercizi || []).length} es.`;
       return `<span class="chip ${a.sport}">${SPORTS[a.sport].icona}<b>${val}</b></span>`;
     }).join('');
     const extra = lista.length > 3 ? `<span class="more">+${lista.length - 3}</span>` : '';
@@ -197,13 +235,17 @@ function renderCalendario() {
 /* ---------------- Render: card riepilogo ---------------- */
 function cardHtml(titolo, cls, t, extra = '') {
   const vuoto = t.n === 0 ? ' vuoto' : '';
-  return `<div class="stat-card ${cls}${vuoto}">
-    <h4>${titolo} <small>${plurale(t.n, 'uscita', 'uscite')}</small></h4>
-    <dl>
-      <dt>Km</dt><dd>${fmtNum(t.km)}</dd>
+  const palestra = SPORTS[cls]?.palestra;
+  const righe = palestra
+    ? `<dt>Tempo</dt><dd>${fmtDurata(t.min)}</dd>
+      <dt>Esercizi</dt><dd>${fmtNum(t.esercizi)}</dd>
+      <dt>Volume</dt><dd>${t.volume ? fmtVolume(t.volume) : '–'}</dd>`
+    : `<dt>Km</dt><dd>${fmtNum(t.km)}</dd>
       <dt>D+</dt><dd>${fmtNum(t.disl)} m</dd>
-      <dt>Tempo</dt><dd>${fmtDurata(t.min)}</dd>
-    </dl>${extra}
+      <dt>Tempo</dt><dd>${fmtDurata(t.min)}</dd>`;
+  return `<div class="stat-card ${cls}${vuoto}">
+    <h4>${titolo} <small>${palestra ? plurale(t.n, 'seduta', 'sedute') : cls === 'totale' ? plurale(t.n, 'allenamento', 'allenamenti') : plurale(t.n, 'uscita', 'uscite')}</small></h4>
+    <dl>${righe}</dl>${extra}
   </div>`;
 }
 
@@ -218,7 +260,7 @@ function renderRiepilogo(el, lista, confronto = null, sports = SPORT_KEYS) {
     let extra = '';
     if (confronto) {
       const prev = totali(confronto.lista);
-      if (prev.min > 0) {
+      if (prev.min >= 600) { // confronto solo con almeno 10 ore di storico, altrimenti la % non dice nulla
         const diff = Math.round(((tot.min - prev.min) / prev.min) * 100);
         const cls = diff >= 0 ? 'su' : 'giu';
         extra = `<div class="delta">Ore vs ${esc(confronto.etichetta)}: <span class="${cls}">${diff >= 0 ? '+' : ''}${diff}%</span></div>`;
@@ -300,16 +342,51 @@ function renderRecord(lista, sports) {
     if (dur && dur !== km) righe.push({ a: dur, titolo: `${S.nome}: più tempo`, val: fmtDurata(dur.minuti) });
   }
 
-  if (!righe.length) {
+  const esercizi = sports.includes('forza') ? recordEsercizi(lista) : [];
+
+  if (!righe.length && !esercizi.length) {
     $('#records').innerHTML = `<div class="empty">Nessun allenamento registrato nel ${state.anno}.</div>`;
     return;
   }
-  $('#records').innerHTML = righe.map((r) => `
+  let html = righe.map((r) => `
     <div class="record" data-date="${r.a.date}">
       <span class="ico">${SPORTS[r.a.sport].icona}</span>
       <span class="txt"><strong>${esc(r.titolo)}</strong><span>${fmtDataBreve(r.a.date)}${r.a.tipo ? ' · ' + esc(r.a.tipo) : ''}${r.a.note ? ' · ' + esc(r.a.note) : ''}</span></span>
       <span class="val">${r.val}</span>
     </div>`).join('');
+
+  if (esercizi.length) {
+    html += `<h4 class="records-sub">🏋️ Massimali in palestra</h4>` + esercizi.map((r) => `
+    <div class="record" data-date="${r.data}">
+      <span class="ico">💪</span>
+      <span class="txt"><strong>${esc(r.nome)}</strong><span>${fmtDataBreve(r.data)}${r.dettaglio ? ' · ' + esc(r.dettaglio) : ''}${r.progresso ? ` · <em class="su">${esc(r.progresso)}</em>` : ''}</span></span>
+      <span class="val">${fmtNum(r.kg, 1)} kg</span>
+    </div>`).join('');
+  }
+  $('#records').innerHTML = html;
+}
+
+/** Per ogni esercizio con i kg: peso massimo dell'anno e progresso dalla prima volta. */
+function recordEsercizi(lista) {
+  const perEsercizio = new Map();
+  for (const a of ordinati(lista.filter((x) => x.sport === 'forza'))) {
+    for (const e of a.esercizi || []) {
+      if (!e.kg) continue;
+      const k = chiaveEsercizio(e.nome);
+      if (!perEsercizio.has(k)) perEsercizio.set(k, { nome: e.nome, primo: { kg: e.kg, data: a.date }, max: null });
+      const r = perEsercizio.get(k);
+      if (!r.max || e.kg > r.max.kg) r.max = { kg: e.kg, data: a.date, e };
+    }
+  }
+  return Array.from(perEsercizio.values())
+    .map((r) => ({
+      nome: r.nome,
+      kg: r.max.kg,
+      data: r.max.data,
+      dettaglio: [r.max.e.serie, r.max.e.rip].filter(Boolean).join(' × '),
+      progresso: r.max.kg > r.primo.kg ? `+${fmtNum(r.max.kg - r.primo.kg, 1)} kg dal ${fmtDataBreve(r.primo.data)}` : '',
+    }))
+    .sort((x, y) => x.nome.localeCompare(y.nome, 'it'));
 }
 
 /* ---------------- Render: dati ---------------- */
@@ -331,7 +408,7 @@ function renderSottotitolo() {
   const t = totali(delMese(now.getFullYear(), now.getMonth()));
   const mese = MESI[now.getMonth()];
   $('#subtitle').textContent = t.n
-    ? `${mese}: ${plurale(t.n, 'allenamento', 'allenamenti')} ·${fmtDurata(t.min)} · ${fmtNum(t.km)} km · ${fmtNum(t.disl)} m D+`
+    ? [`${mese}: ${plurale(t.n, 'allenamento', 'allenamenti')}`, fmtDurata(t.min), t.km ? `${fmtNum(t.km)} km` : '', t.disl ? `${fmtNum(t.disl)} m D+` : ''].filter(Boolean).join(' · ')
     : `Nessun allenamento a ${mese.toLowerCase()} — dai che si parte! 💪`;
 }
 
@@ -377,10 +454,15 @@ function renderGiorno(key) {
       a.dislivello ? `<span>⛰️ ${fmtNum(a.dislivello)} m</span>` : '',
       a.minuti ? `<span>⏱️ ${fmtDurata(a.minuti)}</span>` : '',
       derivato(a) ? `<span>⚡ ${derivato(a)}</span>` : '',
+      volume(a) ? `<span>💪 ${fmtVolume(volume(a))}</span>` : '',
     ].join('');
+    const esercizi = (a.esercizi || []).length
+      ? `<ul class="w-esercizi">${a.esercizi.map((e) => `<li><span>${esc(e.nome)}</span><b>${esc(fmtEsercizio(e))}</b></li>`).join('')}</ul>`
+      : '';
     return `<button class="workout ${a.sport}" data-id="${a.id}">
       <div class="w-head"><span>${S.icona} ${S.nome}${a.tipo ? ' · ' + esc(a.tipo) : ''}</span><small>modifica ›</small></div>
       <div class="w-stats">${stats}</div>
+      ${esercizi}
       ${a.note ? `<div class="w-note">${esc(a.note)}</div>` : ''}
     </button>`;
   }).join('');
@@ -393,6 +475,57 @@ function popolaTipi(sport, selezionato = '') {
   const tipi = SPORTS[sport].tipi;
   const opts = tipi.includes(selezionato) || !selezionato ? tipi : [selezionato, ...tipi];
   form.tipo.innerHTML = opts.map((t) => `<option${t === selezionato ? ' selected' : ''}>${esc(t)}</option>`).join('');
+}
+
+function rigaEsercizioHtml(e = {}) {
+  return `<div class="esercizio">
+    <div class="es-top">
+      <input class="es-nome" list="lista-esercizi" autocomplete="off" placeholder="Esercizio (es. Panca piana)" value="${esc(e.nome || '')}" aria-label="Nome esercizio">
+      <button type="button" class="icon-btn close" data-rimuovi-es aria-label="Rimuovi esercizio">×</button>
+    </div>
+    <div class="es-nums">
+      <label class="unit"><input class="es-serie" inputmode="numeric" autocomplete="off" placeholder="0" value="${e.serie || ''}" aria-label="Serie"><em>serie</em></label>
+      <label class="unit"><input class="es-rip" inputmode="numeric" autocomplete="off" placeholder="0" value="${esc(e.rip || '')}" aria-label="Ripetizioni"><em>rip.</em></label>
+      <label class="unit"><input class="es-kg" inputmode="decimal" autocomplete="off" placeholder="0" value="${e.kg ? String(e.kg).replace('.', ',') : ''}" aria-label="Chili"><em>kg</em></label>
+    </div>
+  </div>`;
+}
+
+function aggiornaListaEsercizi() {
+  const usati = new Map();
+  for (const a of state.allenamenti) for (const e of a.esercizi || []) usati.set(chiaveEsercizio(e.nome), e.nome);
+  for (const n of ESERCIZI_COMUNI) if (!usati.has(chiaveEsercizio(n))) usati.set(chiaveEsercizio(n), n);
+  $('#lista-esercizi').innerHTML = Array.from(usati.values()).map((n) => `<option value="${esc(n)}"></option>`).join('');
+}
+
+/** Forza: niente km/dislivello, ma la lista degli esercizi. */
+function aggiornaCampiSport(sport) {
+  const palestra = !!SPORTS[sport]?.palestra;
+  $('#campo-km').hidden = palestra;
+  $('#campo-disl').hidden = palestra;
+  $('#campo-esercizi').hidden = !palestra;
+  form.note.placeholder = palestra ? 'Es. giorno A, spalla un po\' rigida' : 'Es. giro del lago con Paolo, gambe buone';
+  if (palestra && !$$('#esercizi-righe .esercizio').length) {
+    $('#esercizi-righe').insertAdjacentHTML('beforeend', rigaEsercizioHtml());
+  }
+}
+
+/** Legge le righe degli esercizi; restituisce { esercizi } o { errore }. */
+function leggiEsercizi() {
+  const esercizi = [];
+  for (const [i, riga] of $$('#esercizi-righe .esercizio').entries()) {
+    const v = (c) => riga.querySelector(c).value.trim();
+    const nome = v('.es-nome');
+    const serie = v('.es-serie');
+    const rip = v('.es-rip');
+    const kg = v('.es-kg');
+    if (!nome && !serie && !rip && !kg) continue;
+    if (!nome) return { errore: `Esercizio ${i + 1}: manca il nome.` };
+    if (!/^\d*$/.test(serie)) return { errore: `${nome}: le serie devono essere un numero intero.` };
+    if (kg && !/^\d*[.,]?\d*$/.test(kg)) return { errore: `${nome}: kg non validi, es. 62,5` };
+    esercizi.push(normalizzaEsercizio({ nome, serie, rip, kg: Number(kg.replace(',', '.')) || 0 }));
+  }
+  return { esercizi };
 }
 
 function apriForm(dati = {}) {
@@ -416,9 +549,12 @@ function apriForm(dati = {}) {
   form.ore.value = a.minuti ? Math.floor(a.minuti / 60) : '';
   form.minuti.value = a.minuti ? pad(a.minuti % 60) : '';
   form.note.value = a.note || '';
+  $('#esercizi-righe').innerHTML = (a.esercizi || []).map(rigaEsercizioHtml).join('');
+  aggiornaListaEsercizi();
+  aggiornaCampiSport(sport);
 
   $('#form-dialog').showModal();
-  if (!esistente) setTimeout(() => form.km.focus(), 50);
+  if (!esistente && !SPORTS[sport].palestra) setTimeout(() => form.km.focus(), 50);
 }
 
 function erroreForm(msg) {
@@ -432,23 +568,32 @@ function salvaForm(e) {
   const sport = form.sport.value;
   const date = form.date.value;
   const num = (v) => Number(String(v).trim().replace(',', '.')) || 0;
-  const kmTesto = form.km.value.trim();
+  const palestra = !!SPORTS[sport]?.palestra;
+  const kmTesto = palestra ? '' : form.km.value.trim();
   if (kmTesto && !/^\d*[.,]?\d*$/.test(kmTesto)) return erroreForm('Km non validi: usa solo numeri, es. 42,5');
-  for (const [campo, nome] of [['dislivello', 'Dislivello'], ['ore', 'Ore'], ['minuti', 'Minuti']]) {
+  const campiNumerici = palestra ? [['ore', 'Ore'], ['minuti', 'Minuti']] : [['dislivello', 'Dislivello'], ['ore', 'Ore'], ['minuti', 'Minuti']];
+  for (const [campo, nome] of campiNumerici) {
     if (!/^\d*$/.test(form[campo].value.trim())) return erroreForm(`${nome}: usa solo numeri interi.`);
   }
   const km = num(kmTesto);
-  const dislivello = Math.round(num(form.dislivello.value));
+  const dislivello = palestra ? 0 : Math.round(num(form.dislivello.value));
+  let esercizi = [];
+  if (palestra) {
+    const r = leggiEsercizi();
+    if (r.errore) return erroreForm(r.errore);
+    esercizi = r.esercizi;
+  }
   const minuti = Math.round(num(form.ore.value) * 60 + num(form.minuti.value));
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return erroreForm('Inserisci una data valida.');
   if (!SPORTS[sport]) return erroreForm('Scegli uno sport.');
   if (km < 0 || dislivello < 0 || minuti < 0) return erroreForm('I valori non possono essere negativi.');
-  if (!km && !minuti) return erroreForm('Inserisci almeno i km o la durata.');
+  if (palestra && !minuti && !esercizi.length) return erroreForm('Inserisci la durata o almeno un esercizio.');
+  if (!palestra && !km && !minuti) return erroreForm('Inserisci almeno i km o la durata.');
 
   const record = normalizza({
     id: state.inModifica || nuovoId(),
-    date, sport, km, dislivello, minuti,
+    date, sport, km, dislivello, minuti, esercizi,
     tipo: form.tipo.value,
     note: form.note.value.trim(),
   });
@@ -558,7 +703,7 @@ function importaJson(file) {
 async function esportaCsv() {
   const num = (n, dec) => (n ? Number(n).toFixed(dec).replace('.', ',') : '0');
   const cella = (s) => `"${String(s).replace(/"/g, '""')}"`;
-  const righe = [['Data', 'Sport', 'Tipo', 'Km', 'Dislivello (m)', 'Durata (h:mm)', 'Minuti', 'Note'].join(';')];
+  const righe = [['Data', 'Sport', 'Tipo', 'Km', 'Dislivello (m)', 'Durata (h:mm)', 'Minuti', 'Esercizi', 'Note'].join(';')];
   for (const a of ordinati(state.allenamenti)) {
     righe.push([
       a.date.split('-').reverse().join('/'),
@@ -568,6 +713,7 @@ async function esportaCsv() {
       a.dislivello,
       `${Math.floor(a.minuti / 60)}:${pad(a.minuti % 60)}`,
       a.minuti,
+      cella((a.esercizi || []).map((e) => `${e.nome} ${fmtEsercizio(e)}`.trim()).join(' | ')),
       cella(a.note),
     ].join(';'));
   }
@@ -664,6 +810,13 @@ function sportGarmin(tipo) {
     else if (/treadmill|tapis|indoor/.test(t)) tipoCorsa = 'Tapis roulant';
     else if (/track|pista/.test(t)) tipoCorsa = 'Pista';
     return { sport: 'corsa', tipo: tipoCorsa };
+  }
+  if (/strength|forza|weight|pesi|gym|palestra|hiit|functional|funzional|yoga|pilates|stretch|core/.test(t)) {
+    let tipoForza = 'Pesi';
+    if (/hiit|circuit/.test(t)) tipoForza = 'Circuito';
+    else if (/yoga|pilates|stretch|core|mobil/.test(t)) tipoForza = 'Core e stretching';
+    else if (/bodyweight|corpo libero|calisthen/.test(t)) tipoForza = 'Corpo libero';
+    return { sport: 'forza', tipo: tipoForza };
   }
   if (/ski|sci|snowboard/.test(t)) return null; // sci in pista: non registrato
   if (/cycl|bik|bici|cicl|ride|gravel|mtb/.test(t)) {
@@ -937,6 +1090,15 @@ function caricaEsempi(silenzioso = false) {
       const km = Number(rnd(30, 55).toFixed(1));
       out.push({ date: key, sport: 'bici', tipo: inverno ? 'Rulli' : 'Strada', km, dislivello: inverno ? 0 : Math.round(km * rnd(5, 12)), minuti: Math.round((km / rnd(25, 30)) * 60), note: '' });
     }
+    if (dow === 0 && Math.random() < 0.7) {
+      const settimane = Math.floor((d - inizio) / (7 * 86400000));
+      const kg = (base) => Math.round((base + settimane * 0.15) * 2) / 2; // piccoli progressi nel tempo
+      const giornoA = Math.random() < 0.5;
+      const esercizi = giornoA
+        ? [{ nome: 'Panca piana', serie: 4, rip: '8', kg: kg(55) }, { nome: 'Rematore con bilanciere', serie: 4, rip: '10', kg: kg(40) }, { nome: 'Military press', serie: 3, rip: '10', kg: kg(25) }, { nome: 'Plank', serie: 3, rip: '60″', kg: 0 }]
+        : [{ nome: 'Squat', serie: 4, rip: '10', kg: kg(65) }, { nome: 'Stacco da terra', serie: 3, rip: '6', kg: kg(80) }, { nome: 'Affondi', serie: 3, rip: '12', kg: kg(12) }, { nome: 'Trazioni', serie: 3, rip: '8', kg: 0 }];
+      out.push({ date: key, sport: 'forza', tipo: 'Pesi', km: 0, dislivello: 0, minuti: Math.round(rnd(50, 75)), esercizi, note: giornoA ? 'Giorno A: spinta e tirata' : 'Giorno B: gambe' });
+    }
     if ((dow === 2 || dow === 4) && Math.random() < 0.55) {
       const km = Number(rnd(7, 14).toFixed(1));
       const trail = Math.random() < 0.25;
@@ -1056,8 +1218,18 @@ $('#day-list').addEventListener('click', (e) => {
 $('#day-add').addEventListener('click', () => apriForm({ date: state.giornoAperto }));
 $('#day-dialog').addEventListener('close', () => { state.giornoAperto = null; });
 
+$('#esercizi-aggiungi').addEventListener('click', () => {
+  $('#esercizi-righe').insertAdjacentHTML('beforeend', rigaEsercizioHtml());
+  const righe = $$('#esercizi-righe .esercizio');
+  righe[righe.length - 1].querySelector('.es-nome').focus();
+});
+$('#esercizi-righe').addEventListener('click', (e) => {
+  const x = e.target.closest('[data-rimuovi-es]');
+  if (x) x.closest('.esercizio').remove();
+});
 $('#sport-picker').addEventListener('change', (e) => {
   const sport = e.target.value;
+  aggiornaCampiSport(sport);
   popolaTipi(sport, leggi(`${LAST_SPORT_KEY}:${sport}`) || '');
 });
 form.addEventListener('submit', salvaForm);
