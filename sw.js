@@ -2,7 +2,7 @@
    (in montagna, in aereo…). Mostra subito la copia salvata e, se c'è rete,
    scarica in sottofondo la versione nuova per la prossima apertura.
    Quando cambi i file dell'app, aumenta VERSIONE. */
-const VERSIONE = 'diario-20261201-1728';
+const VERSIONE = 'diario-20261204-0942';
 const FILE_APP = [
   './',
   './index.html',
@@ -34,7 +34,9 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.open(VERSIONE).then(async (cache) => {
       const salvata = await cache.match(req, { ignoreSearch: true });
-      const dallaRete = fetch(req)
+      // no-cache: chiede sempre al sito se il file è cambiato (risposta veloce se è uguale),
+      // così gli aggiornamenti arrivano subito invece che dopo i 10 minuti di cache di GitHub
+      const dallaRete = fetch(req, { cache: 'no-cache' })
         .then((risposta) => {
           if (risposta.ok) cache.put(req, risposta.clone());
           return risposta;

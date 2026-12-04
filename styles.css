@@ -384,6 +384,15 @@ select {
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 /* ---------- Import Garmin ---------- */
+.card.sync { border-color: color-mix(in srgb, var(--corsa) 40%, var(--border)); }
+.sync-stato { font-weight: 600; }
+.card p.sync-codice {
+  font: 600 1.05rem/1.3 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: nowrap;
+  background: var(--surface-2); border: 1px dashed var(--border); border-radius: 10px;
+  padding: 10px 12px; text-align: center; user-select: all; -webkit-user-select: all; overflow-wrap: anywhere;
+}
+#sync-scollega { margin-top: 12px; }
+#sync-form .field { margin-bottom: 0; }
 .card.garmin { border-color: color-mix(in srgb, var(--scialpinismo) 35%, var(--border)); }
 .steps { margin: 0 0 14px; padding-left: 20px; font-size: 0.88rem; line-height: 1.55; }
 .steps li { margin-bottom: 2px; }

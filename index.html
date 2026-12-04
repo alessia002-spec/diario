@@ -85,6 +85,49 @@
       <h2 class="page-title">I tuoi dati</h2>
       <p class="muted" id="data-info"></p>
 
+      <div class="card sync" id="sync-card">
+        <h3>🔄 iPhone, iPad e computer</h3>
+        <p class="muted" id="sync-spenta" hidden></p>
+
+        <div id="sync-off" hidden>
+          <p class="muted">Per ora gli allenamenti sono solo su questo dispositivo. Collegali per vederli e scriverli anche dall'iPad e dal computer: si aggiornano da soli.</p>
+          <div class="opzione">
+            <h4>📱 Primo dispositivo</h4>
+            <p class="muted">Fallo sul telefono, dove ci sono già i tuoi allenamenti. Riceverai un codice da usare sugli altri dispositivi.</p>
+            <button id="sync-attiva" class="btn primary">Attiva la sincronizzazione</button>
+          </div>
+          <form id="sync-form" class="opzione">
+            <h4>💻 Ho già un codice</h4>
+            <p class="muted">Sull'iPad o sul computer: scrivi il codice che trovi sul telefono, qui in Dati.</p>
+            <label class="field">
+              <span>Codice</span>
+              <input id="sync-codice" type="text" inputmode="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="abcd-efgh-jkmn-pqrs-tuvw">
+            </label>
+            <button class="btn primary full" type="submit">Collega questo dispositivo</button>
+          </form>
+        </div>
+
+        <div id="sync-on" hidden>
+          <p id="sync-stato" class="sync-stato"></p>
+          <p class="muted">Il codice del tuo diario, per collegare gli altri dispositivi. Tienilo per te: chi ce l'ha vede gli allenamenti.</p>
+          <p class="sync-codice" id="sync-codice-mostra"></p>
+          <div class="btn-row">
+            <button id="sync-invia" class="btn primary">Invia il codice</button>
+            <button id="sync-ora" class="btn">Aggiorna ora</button>
+          </div>
+          <details class="opzione">
+            <summary><h4>Come collegare iPad o computer</h4></summary>
+            <ol class="steps">
+              <li>Tocca <strong>Invia il codice</strong> e mandalo a te stesso (WhatsApp, Mail, Note…).</li>
+              <li>Sull'iPad o sul computer apri il Diario: <strong>alessia002-spec.github.io/diario</strong></li>
+              <li>Vai su <strong>Dati → Ho già un codice</strong>, incolla il codice e premi <strong>Collega</strong>.</li>
+            </ol>
+            <p class="muted">Da quel momento gli allenamenti sono gli stessi ovunque. Senza internet il diario funziona lo stesso e si aggiorna appena torna la connessione.</p>
+          </details>
+          <button id="sync-scollega" class="link-btn">Scollega questo dispositivo</button>
+        </div>
+      </div>
+
       <div class="card garmin">
         <h3>⌚ Allenamenti dal Garmin</h3>
         <p class="muted">L'app Garmin Connect sull'iPhone non permette di esportare le attività. Puoi ricopiarle qui a mano, anche tante insieme, oppure scaricarle tutte dal computer.</p>
@@ -114,7 +157,7 @@
 
       <div class="card">
         <h3>Backup</h3>
-        <p class="muted">I dati sono salvati solo in questo browser. Fai un backup ogni tanto, così non perdi nulla.</p>
+        <p class="muted">Una copia di tutti gli allenamenti in un file, da tenere su iCloud o sul computer. Fanne una ogni tanto, così non perdi nulla.</p>
         <div class="btn-row">
           <button id="export-json" class="btn primary">Scarica backup</button>
           <label class="btn">

@@ -2,7 +2,8 @@
 
 /* =========================================================
    Diario allenamenti di Massimo — bici, sci alpinismo, sci di fondo, corsa, forza
-   Dati salvati in localStorage (solo su questo dispositivo).
+   Dati salvati in localStorage e, se la sincronizzazione è attiva,
+   copiati su Firebase per averli uguali su iPhone, iPad e computer.
    ========================================================= */
 
 const STORAGE_KEY = 'diario-massimo:allenamenti';
@@ -156,12 +157,53 @@ function carica() {
     return [];
   }
 }
-function salva() {
+/**
+ * Per la sincronizzazione tra dispositivi: quando è stato cambiato o eliminato
+ * ogni allenamento ({ id: millisecondi }). Gli allenamenti restano nel formato di sempre.
+ */
+const ORARI_KEY = 'diario-massimo:orari';
+function caricaOrari() {
+  try {
+    const o = JSON.parse(leggi(ORARI_KEY) || '{}') || {};
+    return { modificati: o.modificati || {}, eliminati: o.eliminati || {} };
+  } catch {
+    return { modificati: {}, eliminati: {} };
+  }
+}
+let orari = caricaOrari();
+/** Come erano gli allenamenti all'ultimo salvataggio (per capire cosa è cambiato). */
+let fotografia = new Map();
+function fotografa() {
+  fotografia = new Map(state.allenamenti.filter((a) => !a.esempio).map((a) => [a.id, JSON.stringify(a)]));
+}
+function scriviDati() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state.allenamenti));
+    localStorage.setItem(ORARI_KEY, JSON.stringify(orari));
   } catch (e) {
     avvisa('Impossibile salvare i dati: ' + e.message);
   }
+}
+function salva() {
+  const ora = Date.now();
+  const presenti = new Set();
+  for (const a of state.allenamenti) {
+    if (a.esempio) continue; // i dati di esempio restano solo su questo dispositivo
+    presenti.add(a.id);
+    if (fotografia.get(a.id) !== JSON.stringify(a)) {
+      orari.modificati[a.id] = ora;
+      delete orari.eliminati[a.id];
+    }
+  }
+  for (const id of fotografia.keys()) {
+    if (!presenti.has(id)) {
+      orari.eliminati[id] = ora;
+      delete orari.modificati[id];
+    }
+  }
+  fotografa();
+  scriviDati();
+  programmaSync();
 }
 
 const oggi = new Date();
@@ -175,6 +217,7 @@ const state = {
   giornoAperto: null,   // data del dialog "giorno" aperto
   inModifica: null,     // id dell'allenamento in modifica
 };
+fotografa();
 
 function ordinati(lista) {
   return lista.slice().sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
@@ -393,7 +436,7 @@ function recordEsercizi(lista) {
 function renderDati() {
   const n = state.allenamenti.length;
   const esempi = state.allenamenti.filter((a) => a.esempio).length;
-  let info = n === 0 ? 'Nessun allenamento registrato.' : `${n} allenamenti registrati`;
+  let info = n === 0 ? 'Nessun allenamento registrato.' : plurale(n, 'allenamento registrato', 'allenamenti registrati');
   if (n) {
     const primo = ordinati(state.allenamenti)[0];
     info += ` dal ${fmtDataLunga(primo.date).replace(/^\w+ /, '')}.`;
@@ -401,6 +444,7 @@ function renderDati() {
   if (esempi) info += ` (${esempi} sono di esempio)`;
   $('#data-info').textContent = info;
   $('#remove-sample').hidden = esempi === 0;
+  renderSync();
 }
 
 function renderSottotitolo() {
@@ -1119,11 +1163,237 @@ function rimuoviEsempi() {
 }
 async function cancellaTutto() {
   if (!state.allenamenti.length) return;
-  if (!(await chiedi(`Cancellare TUTTI i ${state.allenamenti.length} allenamenti? L'operazione non si può annullare (a meno che tu non abbia un backup).`, { ok: 'Cancella tutto', pericolo: true }))) return;
+  const ovunque = collegato() ? ' Spariranno anche dall\'iPad e dal computer collegati.' : '';
+  if (!(await chiedi(`Cancellare TUTTI i ${state.allenamenti.length} allenamenti?${ovunque} L'operazione non si può annullare (a meno che tu non abbia un backup).`, { ok: 'Cancella tutto', pericolo: true }))) return;
   state.allenamenti = [];
   salva();
   render();
   toast('Tutti gli allenamenti sono stati cancellati');
+}
+
+/* ---------------- Sincronizzazione tra dispositivi ---------------- */
+/*
+ * Gli allenamenti vengono copiati su Firebase (database Firestore) in un unico documento,
+ * il cui nome è un codice segreto di 20 caratteri: chi ha il codice vede il diario.
+ * Ogni dispositivo unisce la sua copia con quella online: vince la modifica più recente
+ * e un allenamento eliminato sparisce ovunque. I dati restano anche sul dispositivo,
+ * quindi il diario funziona pure senza internet (si aggiorna appena torna la rete).
+ */
+/** Dati del progetto Firebase (sono pubblici per natura: la protezione è il codice segreto). */
+const CLOUD = { progetto: 'diario-massimo', chiave: 'AIzaSyDZCTCASx8i_X8My5lcizfRxonTBhTCikU' };
+const SYNC_KEY = 'diario-massimo:sync';            // { codice, ultima, errore }
+const AVVISO_SYNC_KEY = 'diario-massimo:avviso-sync-chiuso';
+const ALFABETO = 'abcdefghjkmnpqrstuvwxyz23456789'; // niente i, l, o, 0, 1 (si confondono)
+/** Solo in locale sul Mac: un finto Firebase per le prove (vedi strumenti/finto_firebase.py). */
+const CLOUD_PROVA = /^(127\.0\.0\.1|localhost)$/.test(location.hostname) ? leggi('diario-massimo:cloud-prova') : null;
+const cloudPronto = () => !IN_PROVA && !!(CLOUD_PROVA || (CLOUD.progetto && CLOUD.chiave));
+
+let sync = (() => { try { return JSON.parse(leggi(SYNC_KEY) || '{}') || {}; } catch { return {}; } })();
+const salvaStatoSync = () => scrivi(SYNC_KEY, JSON.stringify(sync));
+const collegato = () => cloudPronto() && !!sync.codice;
+
+function nuovoCodice() {
+  const out = [];
+  while (out.length < 20) {
+    for (const b of crypto.getRandomValues(new Uint8Array(32))) {
+      if (b < 248 && out.length < 20) out.push(ALFABETO[b % ALFABETO.length]); // 248 = 8 × 31: nessuna lettera favorita
+    }
+  }
+  return out.join('');
+}
+const fmtCodice = (c) => c.match(/.{1,4}/g).join('-');
+/** Accetta il codice anche scritto con maiuscole, spazi o trattini. */
+function leggiCodice(testo) {
+  const c = String(testo || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return c.length === 20 && [...c].every((x) => ALFABETO.includes(x)) ? c : null;
+}
+
+function urlDocumento(codice) {
+  const base = CLOUD_PROVA || `https://firestore.googleapis.com/v1/projects/${CLOUD.progetto}/databases/(default)/documents`;
+  return `${base}/diari/${codice}?key=${encodeURIComponent(CLOUD.chiave)}`;
+}
+async function leggiRemoto(codice) {
+  const r = await fetch(urlDocumento(codice), { cache: 'no-store' });
+  if (r.status === 404) return { dati: null, grezzo: null, versione: null };
+  if (!r.ok) throw new Error(`risposta ${r.status}`);
+  const doc = await r.json();
+  const grezzo = doc.fields?.dati?.stringValue || null;
+  let dati = null;
+  try { dati = JSON.parse(grezzo); } catch { /* documento rovinato: lo si riscrive */ }
+  return { dati, grezzo, versione: doc.updateTime || null };
+}
+/** Scrive solo se nessun altro ha scritto nel frattempo; false = da riprovare. */
+async function scriviRemoto(codice, testo, versione) {
+  const condizione = versione ? `currentDocument.updateTime=${encodeURIComponent(versione)}` : 'currentDocument.exists=false';
+  const r = await fetch(`${urlDocumento(codice)}&${condizione}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { dati: { stringValue: testo }, aggiornato: { timestampValue: new Date().toISOString() } } }),
+  });
+  if (r.ok) return true;
+  if ([400, 404, 409, 412].includes(r.status)) {
+    const stato = (await r.json().catch(() => ({})))?.error?.status;
+    if (r.status !== 400 || ['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'ABORTED'].includes(stato)) return false;
+  }
+  throw new Error(`risposta ${r.status}`);
+}
+
+const conChiaviOrdinate = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+/** Unisce la copia online con quella di questo dispositivo. */
+function unisci(remoto) {
+  const r = remoto && Array.isArray(remoto.allenamenti) ? remoto : { allenamenti: [] };
+  const mod = { ...(r.modificati || {}) };
+  const elim = { ...(r.eliminati || {}) };
+  const perId = new Map();
+  for (const a of r.allenamenti.map(migra).filter(valido).map(normalizza)) {
+    if (!a.esempio) perId.set(a.id, a);
+  }
+  for (const a of state.allenamenti) {
+    if (a.esempio) continue;
+    const quiQuando = orari.modificati[a.id] || 0;
+    if (!perId.has(a.id) || quiQuando > (mod[a.id] || 0)) {
+      perId.set(a.id, a);
+      mod[a.id] = quiQuando;
+    }
+  }
+  for (const [id, t] of Object.entries(orari.eliminati)) {
+    if (!(elim[id] >= t)) elim[id] = t;
+  }
+  for (const [id, t] of Object.entries(elim)) {
+    if (!perId.has(id)) continue;
+    if ((mod[id] || 0) <= t) perId.delete(id);
+    else delete elim[id]; // modificato dopo essere stato eliminato altrove: resta
+  }
+  for (const id of Object.keys(mod)) if (!perId.has(id)) delete mod[id];
+  return { v: 1, allenamenti: ordinati([...perId.values()]), modificati: conChiaviOrdinate(mod), eliminati: conChiaviOrdinate(elim) };
+}
+function applicaUnione(u) {
+  const esempi = state.allenamenti.filter((a) => a.esempio);
+  const prima = JSON.stringify(ordinati(state.allenamenti.filter((a) => !a.esempio)));
+  state.allenamenti = [...u.allenamenti, ...esempi];
+  orari = { modificati: { ...u.modificati }, eliminati: { ...u.eliminati } };
+  fotografa();
+  scriviDati();
+  if (JSON.stringify(u.allenamenti) !== prima) render();
+}
+
+let syncInCorso = null;
+let syncAncora = false;
+let syncTimer;
+function programmaSync(ritardo = 1500) {
+  if (!collegato()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(sincronizza, ritardo);
+}
+function sincronizza() {
+  if (!collegato()) return Promise.resolve(false);
+  if (syncInCorso) { syncAncora = true; return syncInCorso; }
+  syncInCorso = (async () => {
+    try {
+      for (let tentativo = 0; tentativo < 5; tentativo++) {
+        const { dati, grezzo, versione } = await leggiRemoto(sync.codice);
+        const unito = unisci(dati);
+        applicaUnione(unito);
+        const testo = JSON.stringify(unito);
+        if (testo === grezzo || await scriviRemoto(sync.codice, testo, versione)) break;
+        // un altro dispositivo ha scritto nello stesso istante: si rilegge e si riprova
+      }
+      sync.ultima = Date.now();
+      sync.errore = '';
+      return true;
+    } catch (err) {
+      sync.errore = navigator.onLine === false ? 'offline' : String(err?.message || err);
+      return false;
+    } finally {
+      if (sync.codice) salvaStatoSync();
+      syncInCorso = null;
+      if (state.vista === 'dati') renderSync();
+      renderAvvisi();
+      if (syncAncora) { syncAncora = false; programmaSync(300); }
+    }
+  })();
+  if (state.vista === 'dati') renderSync();
+  return syncInCorso;
+}
+
+async function attivaSync() {
+  sync = { codice: nuovoCodice() };
+  salvaStatoSync();
+  if (await sincronizza()) {
+    toast('Sincronizzazione attivata ✓');
+  } else {
+    avvisa('Non riesco a collegarmi a internet. Il codice è pronto: riproverò da solo appena c\'è connessione.');
+  }
+}
+async function collegaCodice(testo) {
+  const codice = leggiCodice(testo);
+  if (!codice) {
+    return avvisa('Il codice non sembra giusto: sono 20 lettere e numeri, come quelli che vedi sul telefono in Dati (es. abcd-efgh-jkmn-pqrs-tuvw).');
+  }
+  if (codice === sync.codice) return toast('Questo dispositivo è già collegato ✓');
+  try {
+    const { dati } = await leggiRemoto(codice);
+    if (!dati) return avvisa('Non trovo nessun diario con questo codice. Controlla di averlo scritto giusto.');
+  } catch {
+    return avvisa('Non riesco a collegarmi. Controlla la connessione a internet e riprova.');
+  }
+  sync = { codice };
+  salvaStatoSync();
+  $('#sync-codice').value = '';
+  await sincronizza();
+  render();
+  const n = state.allenamenti.filter((a) => !a.esempio).length;
+  toast(`Collegato ✓ ${plurale(n, 'allenamento', 'allenamenti')}`);
+}
+async function scollegaSync() {
+  const ok = await chiedi('Scollegare questo dispositivo? Gli allenamenti restano qui, ma non si aggiorneranno più con gli altri dispositivi.', { ok: 'Scollega' });
+  if (!ok) return;
+  sync = {};
+  salvaStatoSync();
+  render();
+}
+async function inviaCodice() {
+  const codice = fmtCodice(sync.codice);
+  const link = `${location.origin}${location.pathname}#collega=${codice}`;
+  const testo = `Codice del Diario: ${codice}\n\nSull'iPad o sul computer apri il Diario, vai su Dati → "Ho già un codice" e scrivilo. Oppure apri questo link:\n${link}`;
+  if (suTelefono() && navigator.share) {
+    try {
+      await navigator.share({ title: 'Codice del Diario', text: testo });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(testo);
+    toast('Codice copiato ✓ Incollalo dove vuoi');
+  } catch {
+    avvisa(testo);
+  }
+}
+
+function quando(ms) {
+  const d = new Date(ms);
+  const ora = d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  return toKey(d) === toKey(new Date()) ? `oggi alle ${ora}` : `${fmtDataBreve(toKey(d))} alle ${ora}`;
+}
+function renderSync() {
+  const pronto = cloudPronto();
+  $('#sync-off').hidden = !pronto || !!sync.codice;
+  $('#sync-on').hidden = !pronto || !sync.codice;
+  $('#sync-spenta').hidden = pronto;
+  $('#sync-spenta').textContent = IN_PROVA
+    ? 'Nella versione di prova la sincronizzazione è spenta: funziona nell\'app vera.'
+    : 'La sincronizzazione non è ancora disponibile.';
+  if (!pronto || !sync.codice) return;
+  $('#sync-codice-mostra').textContent = fmtCodice(sync.codice);
+  let stato;
+  if (syncInCorso) stato = '⏳ Sto aggiornando…';
+  else if (sync.errore === 'offline') stato = '📴 Senza internet: aggiorno appena torna la connessione.';
+  else if (sync.errore) stato = '⚠️ L\'ultimo aggiornamento non è riuscito. Riprovo da solo.';
+  else if (sync.ultima) stato = `✅ Collegato · aggiornato ${quando(sync.ultima)}`;
+  else stato = '⏳ In attesa della connessione…';
+  $('#sync-stato').textContent = stato;
 }
 
 /* ---------------- Conferme e messaggi (dentro la pagina) ---------------- */
@@ -1278,6 +1548,17 @@ $('#export-csv').addEventListener('click', esportaCsv);
 $('#load-sample').addEventListener('click', caricaEsempi);
 $('#remove-sample').addEventListener('click', rimuoviEsempi);
 $('#delete-all').addEventListener('click', cancellaTutto);
+$('#sync-attiva').addEventListener('click', attivaSync);
+$('#sync-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  collegaCodice($('#sync-codice').value);
+});
+$('#sync-invia').addEventListener('click', inviaCodice);
+$('#sync-ora').addEventListener('click', async () => {
+  if (await sincronizza()) toast('Aggiornato ✓');
+  else avvisa('Non riesco ad aggiornare: controlla la connessione a internet.');
+});
+$('#sync-scollega').addEventListener('click', scollegaSync);
 
 /* ---------------- App installata (iPhone) ---------------- */
 const suIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
@@ -1307,10 +1588,19 @@ function renderAvvisi() {
     </div>`);
   }
 
+  if (cloudPronto() && !sync.codice && !leggi(AVVISO_SYNC_KEY)) {
+    avvisi.push(`<div class="avviso" data-avviso="sync">
+      <span class="ico">🔄</span>
+      <span class="txt"><strong>Diario su iPhone, iPad e computer</strong>Collega i tuoi dispositivi per vedere e scrivere gli allenamenti da tutti.</span>
+      <button class="btn primary small" data-azione="sync">Come fare</button>
+      <button class="icon-btn close" data-chiudi="sync" aria-label="Chiudi">×</button>
+    </div>`);
+  }
+
   const n = state.allenamenti.filter((a) => !a.esempio).length;
   const ultimo = Number(leggi(ULTIMO_BACKUP_KEY)) || 0;
   const giorni = ultimo ? Math.floor((Date.now() - ultimo) / 86400000) : null;
-  if (!IN_PROVA && n >= 10 && (giorni === null || giorni >= 30)) {
+  if (!IN_PROVA && !collegato() && n >= 10 && (giorni === null || giorni >= 30)) {
     const quando = giorni === null ? 'Non hai ancora fatto un backup' : `Ultimo backup ${giorni} giorni fa`;
     avvisi.push(`<div class="avviso" data-avviso="backup">
       <span class="ico">💾</span>
@@ -1326,6 +1616,11 @@ $('#avvisi').addEventListener('click', (e) => {
     scrivi(AVVISO_HOME_KEY, '1');
     renderAvvisi();
   }
+  if (e.target.closest('[data-chiudi="sync"]')) {
+    scrivi(AVVISO_SYNC_KEY, '1');
+    renderAvvisi();
+  }
+  if (e.target.closest('[data-azione="sync"]')) mostraVista('dati');
   if (e.target.closest('[data-azione="backup"]')) esportaJson();
   if (e.target.closest('[data-azione="rimuovi-esempi"]')) rimuoviEsempi();
 });
@@ -1349,3 +1644,24 @@ if (IN_PROVA && !state.allenamenti.length && !leggi(ESEMPI_VISTI_KEY)) {
 }
 
 render();
+
+// Sincronizzazione: all'apertura, quando si torna sull'app, quando torna internet e ogni 2 minuti
+if (collegato()) sincronizza();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') programmaSync(200);
+});
+window.addEventListener('online', () => programmaSync(200));
+setInterval(() => {
+  if (document.visibilityState === 'visible') programmaSync(0);
+}, 120000);
+
+// Link "…#collega=codice" mandato dal telefono: collega questo dispositivo
+const codiceDalLink = (location.hash.match(/collega=([\w-]+)/) || [])[1];
+if (codiceDalLink) {
+  history.replaceState(null, '', location.pathname + location.search);
+  if (cloudPronto() && leggiCodice(codiceDalLink) !== sync.codice) {
+    mostraVista('dati');
+    chiedi('Collegare questo dispositivo al diario? Vedrai qui gli stessi allenamenti del telefono.', { ok: 'Collega' })
+      .then((ok) => ok && collegaCodice(codiceDalLink));
+  }
+}
